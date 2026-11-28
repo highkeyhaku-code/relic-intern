@@ -14,11 +14,14 @@ import LoginPage from "@/pages/auth/LoginPage";
 import SignupPage from "@/pages/auth/SignupPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
 import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
+import WidgetPage from "@/pages/WidgetPage";
+import { DesktopBridge } from "@/components/layout/DesktopBridge";
 
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <DesktopBridge />
         <Routes>
           {/* 認証（Supabase 設定時のみ。ローカルモードではホームへ） */}
           <Route element={<GuestOnly />}>
@@ -27,6 +30,8 @@ export default function App() {
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           </Route>
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          {/* デスクトップ版の常駐ウィジェット（ログイン状態は画面内で案内） */}
+          <Route path="/widget" element={<WidgetPage />} />
 
           {/* アプリ本体（クラウドモードではログイン必須） */}
           <Route element={<RequireAuth />}>

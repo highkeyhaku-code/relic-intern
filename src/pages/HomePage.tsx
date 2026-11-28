@@ -9,6 +9,7 @@ import { StepSkeleton } from "@/components/plan/StepCard";
 import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
 import { AIError, ai } from "@/lib/ai";
 import { isCloud, repository } from "@/lib/repository";
+import { notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
 import { STATUS_LABEL } from "@/lib/format";
 import type { ProjectWithSteps } from "@/types/domain";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ export default function HomePage() {
   useEffect(() => {
     loadActive();
   }, []);
+  useRefreshOnFocus(loadActive);
+  useProjectSync(() => loadActive());
 
   useEffect(() => {
     if (!generating) return;
@@ -49,6 +52,7 @@ export default function HomePage() {
     try {
       const result = await ai.generateBreakdown({ goal: text, revision: 1 });
       const project = await repository.createDraftProject(text, result.title, result.steps);
+      notifyProjectChanged(project.id);
       navigate(`/projects/${project.id}/plan`);
     } catch (e) {
       toast.error(e instanceof AIError ? e.message : "工程の生成に失敗しました。時間をおいてもう一度お試しください。");

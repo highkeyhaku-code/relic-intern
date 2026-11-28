@@ -1,5 +1,8 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { FolderKanban, HardDrive, LogOut, Settings, Sparkles } from "lucide-react";
+import { FolderKanban, HardDrive, LogOut, PictureInPicture2, Settings, Sparkles } from "lucide-react";
+import { desktop } from "@/lib/desktop";
+import { cn as cx } from "@/lib/utils";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
@@ -15,6 +18,14 @@ const NAV = [
 export function AppLayout() {
   const { enabled, user, signOut } = useAuth();
   const navigate = useNavigate();
+  const [widgetVisible, setWidgetVisible] = useState(false);
+
+  // デスクトップ版：ウィジェットの表示状態をヘッダーのボタンに反映
+  useEffect(() => {
+    if (!desktop) return;
+    desktop.isWidgetVisible().then(setWidgetVisible);
+    return desktop.onWidgetVisibility(setWidgetVisible);
+  }, []);
 
   const logout = async () => {
     try {
@@ -31,6 +42,18 @@ export function AppLayout() {
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
           <Logo />
           <div className="flex items-center gap-2">
+          {desktop && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => desktop?.setWidgetVisible(!widgetVisible)}
+              className={cx("h-9", widgetVisible && "border-primary/50 bg-accent text-primary")}
+              aria-pressed={widgetVisible}
+              title="常に最前面に表示される小さなウィジェット"
+            >
+              <PictureInPicture2 /> <span className="hidden md:inline">ウィジェット</span>
+            </Button>
+          )}
           <nav className="hidden items-center gap-1 sm:flex">
             {NAV.map((n) => (
               <NavLink

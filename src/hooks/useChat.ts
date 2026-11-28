@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
 import type { ChatContext, ChatMessage, ProjectWithSteps } from "@/types/domain";
+import { notifyProjectChanged } from "@/lib/sync";
 
 /**
  * AIとの対話（フェーズ1）
@@ -76,6 +77,7 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
       try {
         const { project: p } = await repository.revertProposal(project.id, messageId);
         onProjectChange(p);
+        notifyProjectChanged(p.id);
         await reload();
         toast("変更を取り消しました");
       } catch (e) {
@@ -94,6 +96,7 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
       try {
         const { project: p } = await repository.applyProposal(project.id, messageId);
         onProjectChange(p);
+        notifyProjectChanged(p.id);
         await reload();
         toast.success("変更を反映しました", {
           id: "proposal-applied",

@@ -60,3 +60,11 @@
     @apply animate-shimmer;
   }
 }
+
+/* デスクトップ版ウィジェット：透明な窓に合わせて背景を透過 */
+html.widget-mode,
+html.widget-mode body,
+html.widget-mode #root {
+  background: transparent !important;
+  overflow: hidden;
+}

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { repository } from "@/lib/repository";
+import { notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
 import type { ProjectWithSteps } from "@/types/domain";
 
 /**
  * プロジェクト1件の読み込みと、更新系操作のラッパー
  * - 別の端末・タブで進めた内容を拾えるよう、画面に戻ってきたら読み直す（フェーズ2）
+ * - デスクトップのウィジェットなど、別の画面での変更も即座に反映（フェーズ3）
  */
 export function useProject(id: string | undefined) {
   const [project, setProject] = useState<ProjectWithSteps | null>(null);
@@ -28,13 +30,11 @@ export function useProject(id: string | undefined) {
     load();
   }, [load]);
 
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [load]);
+  // 画面に戻ってきたとき・別の画面（ウィジェット等）で変更されたときに読み直す
+  useRefreshOnFocus(load);
+  useProjectSync((changedId) => {
+    if (!changedId || changedId === id) load();
+  });
 
   /** repository の操作を実行し、結果で state を更新。失敗時はトーストを出して null */
   const run = useCallback(async (fn: () => Promise<ProjectWithSteps>): Promise<ProjectWithSteps | null> => {
@@ -42,6 +42,7 @@ export function useProject(id: string | undefined) {
     try {
       const p = await fn();
       setProject(p);
+      notifyProjectChanged(p.id);
       return p;
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "保存に失敗しました");
