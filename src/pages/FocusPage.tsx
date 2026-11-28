@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, MessageSquareText, Undo2, X } from "lucide-react";
+import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, MessageSquareText, PictureInPicture2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { WorkTypeBadge } from "@/components/plan/WorkTypeBadge";
@@ -9,6 +9,8 @@ import { PageLoader } from "@/components/layout/PageLoader";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { useChat } from "@/hooks/useChat";
+import { desktop } from "@/lib/desktop";
+import { pinWidgetProject } from "@/lib/sync";
 import { useProject } from "@/hooks/useProject";
 import { repository } from "@/lib/repository";
 import { formatDuration, formatMinutes } from "@/lib/format";
@@ -32,6 +34,11 @@ export default function FocusPage() {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  // この集中画面のプロジェクトを、デスクトップのウィジェットに表示する対象にする
+  useEffect(() => {
+    if (project?.status === "active") pinWidgetProject(project.id);
+  }, [project?.id, project?.status]);
 
   if (loading) return <PageLoader />;
   if (!project) return <Navigate to="/projects" replace />;
@@ -98,6 +105,20 @@ export default function FocusPage() {
           {currentIndex + 1}
           <span className="text-muted-foreground">/{steps.length}</span>
         </span>
+        {desktop && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="ウィジェットで続ける"
+            title="ウィジェットで続ける（メイン画面を隠して、小さな窓で作業）"
+            onClick={async () => {
+              await desktop?.setWidgetVisible(true);
+              await desktop?.hideMain();
+            }}
+          >
+            <PictureInPicture2 />
+          </Button>
+        )}
       </header>
 
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 pb-6 pt-6 sm:px-6 sm:pt-12">

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Cloud, Database, HardDrive, Loader2, LogOut, Monitor, MessageSquare, ShieldCheck, Trash2, Eye, History, UserRound } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { isCloud, repository } from "@/lib/repository";
+import { notifyProjectChanged } from "@/lib/sync";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,8 +13,8 @@ import { cn } from "@/lib/utils";
 const ROADMAP = [
   { phase: "MVP", title: "AI工程分解・下書き確定・シングルタスク表示", icon: Database, done: true },
   { phase: "フェーズ1", title: "AIとの対話で計画を調整・作業中の相談", icon: MessageSquare, done: true },
-  { phase: "フェーズ2", title: "ログイン・クラウド保存・複数プロジェクト", icon: Cloud, done: true, current: true },
-  { phase: "フェーズ3", title: "デスクトップ常駐ウィジェット", icon: Monitor },
+  { phase: "フェーズ2", title: "ログイン・クラウド保存・複数プロジェクト", icon: Cloud, done: true },
+  { phase: "フェーズ3", title: "デスクトップ常駐ウィジェット", icon: Monitor, done: true, current: true },
   { phase: "フェーズ4", title: "OS自動操作（アプリ起動・URL展開・整列）", icon: Monitor },
   { phase: "フェーズ5", title: "集中の見守り・オフライン作業モード", icon: Eye },
   { phase: "フェーズ6", title: "ワークスペース保存とワンクリック復元", icon: History },
@@ -35,6 +36,7 @@ export default function SettingsPage() {
       } else {
         clearLocalData();
       }
+      notifyProjectChanged(null);
       toast("すべてのデータを削除しました");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "削除に失敗しました");
@@ -140,7 +142,7 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ2</p>
+      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ3</p>
     </div>
   );
 }

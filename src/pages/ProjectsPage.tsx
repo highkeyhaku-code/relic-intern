@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
 import { repository } from "@/lib/repository";
+import { notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
 import { STATUS_LABEL, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Project, ProjectStatus, ProjectWithSteps } from "@/types/domain";
@@ -53,12 +54,15 @@ export default function ProjectsPage() {
   useEffect(() => {
     load();
   }, [load]);
+  useRefreshOnFocus(load);
+  useProjectSync(() => load());
 
   const visible = useMemo(() => items?.filter((p) => TABS.find((t) => t.id === tab)!.match(p.status)) ?? null, [items, tab]);
 
   const archive = async (p: Project, archived: boolean) => {
     try {
       await repository.setArchived(p.id, archived);
+      notifyProjectChanged(p.id);
       toast(archived ? "アーカイブしました" : "アーカイブから戻しました");
       load();
     } catch (e) {
@@ -70,6 +74,7 @@ export default function ProjectsPage() {
     if (!window.confirm(`「${p.title}」を削除しますか？工程とAIとの会話も削除され、元に戻せません。`)) return;
     try {
       await repository.deleteProject(p.id);
+      notifyProjectChanged(p.id);
       toast("削除しました");
       load();
     } catch (e) {

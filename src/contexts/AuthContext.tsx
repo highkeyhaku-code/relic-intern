@@ -1,6 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
+import { isDesktop } from "@/lib/desktop";
+
+/** メールのリンクを開く先。デスクトップ版（app://）はブラウザで開けないので Web 版の URL を使う */
+const siteUrl = () => (isDesktop ? (import.meta.env.VITE_SITE_URL as string | undefined) || "http://localhost:5173" : window.location.origin);
 
 /**
  * 認証（フェーズ2）
@@ -64,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { data, error } = await supabase!.auth.signUp({
         email,
         password,
-        options: { emailRedirectTo: `${window.location.origin}/` },
+        options: { emailRedirectTo: `${siteUrl()}/` },
       });
       check(error);
       return { needsConfirmation: !data.session };
@@ -74,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       check(error);
     },
     async sendPasswordReset(email) {
-      const { error } = await supabase!.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` });
+      const { error } = await supabase!.auth.resetPasswordForEmail(email, { redirectTo: `${siteUrl()}/reset-password` });
       check(error);
     },
     async updatePassword(password) {
