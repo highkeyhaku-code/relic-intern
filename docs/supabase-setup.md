@@ -46,6 +46,9 @@
    VITE_SUPABASE_ANON_KEY=eyJ...（または sb_publishable_...）
    ```
 
+   画面上部の「Connect」→「App Frameworks」→ React / Vite で表示される2行をそのまま貼ってもOKです
+   （`VITE_SUPABASE_PUBLISHABLE_KEY` という名前でも読み込みます）。
+
 4. `npm run dev` を再起動 → 画面右上に「ログイン」が出ればクラウドモードです
 
 > ⚠️ **service_role キー（secret キー）は絶対にアプリや `.env` に入れない・人に渡さない**でください。
