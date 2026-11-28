@@ -51,6 +51,7 @@ export default function FocusPage() {
     await new Promise((r) => setTimeout(r, 650));
     const p = await run(() => repository.completeCurrentStep(project.id));
     setCelebrating(false);
+    if (!p) return;
     if (p.status === "completed") {
       toast.dismiss();
       navigate(`/projects/${project.id}/complete`);

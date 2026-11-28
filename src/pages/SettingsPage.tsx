@@ -1,4 +1,8 @@
-import { Cloud, Database, Monitor, MessageSquare, ShieldCheck, Trash2, Eye, History } from "lucide-react";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Cloud, Database, HardDrive, Loader2, LogOut, Monitor, MessageSquare, ShieldCheck, Trash2, Eye, History, UserRound } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
+import { isCloud, repository } from "@/lib/repository";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,8 +11,8 @@ import { cn } from "@/lib/utils";
 
 const ROADMAP = [
   { phase: "MVP", title: "AI工程分解・下書き確定・シングルタスク表示", icon: Database, done: true },
-  { phase: "フェーズ1", title: "AIとの対話で計画を調整・作業中の相談", icon: MessageSquare, done: true, current: true },
-  { phase: "フェーズ2", title: "ログイン・クラウド保存・複数プロジェクト", icon: Cloud },
+  { phase: "フェーズ1", title: "AIとの対話で計画を調整・作業中の相談", icon: MessageSquare, done: true },
+  { phase: "フェーズ2", title: "ログイン・クラウド保存・複数プロジェクト", icon: Cloud, done: true, current: true },
   { phase: "フェーズ3", title: "デスクトップ常駐ウィジェット", icon: Monitor },
   { phase: "フェーズ4", title: "OS自動操作（アプリ起動・URL展開・整列）", icon: Monitor },
   { phase: "フェーズ5", title: "集中の見守り・オフライン作業モード", icon: Eye },
@@ -16,10 +20,36 @@ const ROADMAP = [
 ];
 
 export default function SettingsPage() {
-  const clearAll = () => {
-    if (!window.confirm("このブラウザに保存されたすべての計画・進捗・会話を削除します。よろしいですか？")) return;
-    clearLocalData();
-    toast("すべてのデータを削除しました");
+  const { enabled, user, signOut } = useAuth();
+  const navigate = useNavigate();
+  const [deleting, setDeleting] = useState(false);
+
+  const clearAll = async () => {
+    const target = isCloud ? "アカウントに保存されたすべての計画・進捗・会話" : "このブラウザに保存されたすべての計画・進捗・会話";
+    if (!window.confirm(`${target}を削除します。元に戻せません。よろしいですか？`)) return;
+    setDeleting(true);
+    try {
+      if (isCloud) {
+        const list = await repository.listProjects();
+        for (const p of list) await repository.deleteProject(p.id);
+      } else {
+        clearLocalData();
+      }
+      toast("すべてのデータを削除しました");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "削除に失敗しました");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const logout = async () => {
+    try {
+      await signOut();
+      navigate("/login", { replace: true });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "ログアウトに失敗しました");
+    }
   };
 
   return (
@@ -32,6 +62,33 @@ export default function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
+            {enabled ? <UserRound className="h-5 w-5 text-primary" /> : <HardDrive className="h-5 w-5 text-muted-foreground" />}
+            アカウント
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {enabled && user ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold">{user.email}</p>
+                <p className="text-xs text-muted-foreground">クラウドに保存中・どの端末からでも続きを進められます</p>
+              </div>
+              <Button variant="outline" onClick={logout}>
+                <LogOut /> ログアウト
+              </Button>
+            </div>
+          ) : (
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              <strong className="text-foreground">ブラウザ保存モード</strong>で動いています（ログイン不要）。
+              Supabase の接続情報を設定すると、ログインとクラウド保存が使えるようになります（docs/supabase-setup.md）。
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
             <ShieldCheck className="h-5 w-5 text-success" /> データの扱い
           </CardTitle>
         </CardHeader>
@@ -40,10 +97,14 @@ export default function SettingsPage() {
             <strong className="text-foreground">外部送信：</strong>工程の生成・調整のため、入力した目標テキスト、AIへのメッセージ、計画中の工程の内容のみをAIサービスへ送信します。
           </p>
           <p>
-            <strong className="text-foreground">保存先：</strong>計画・進捗・AIとの会話はこのブラウザ内（localStorage）にのみ保存されます。
+            <strong className="text-foreground">保存先：</strong>
+            {isCloud
+              ? "計画・進捗・AIとの会話はクラウド（Supabase）に保存され、あなた本人だけがアクセスできます。"
+              : "計画・進捗・AIとの会話はこのブラウザ内（localStorage）にのみ保存されます。"}
           </p>
           <p>
-            <strong className="text-foreground">アカウント：</strong>不要です。
+            <strong className="text-foreground">アカウント：</strong>
+            {isCloud ? "メールアドレスとパスワードで登録します。" : "不要です。"}
           </p>
         </CardContent>
       </Card>
@@ -51,11 +112,11 @@ export default function SettingsPage() {
       <Card className="border-destructive/30">
         <CardHeader>
           <CardTitle className="text-base">データの削除</CardTitle>
-          <CardDescription>このブラウザに保存されたすべての計画・進捗・AIとの会話を削除します。</CardDescription>
+          <CardDescription>{isCloud ? "アカウントに保存された" : "このブラウザに保存された"}すべての計画・進捗・AIとの会話を削除します。</CardDescription>
         </CardHeader>
         <CardContent>
-          <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={clearAll}>
-            <Trash2 /> すべてのデータを削除
+          <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={clearAll} disabled={deleting}>
+            {deleting ? <Loader2 className="animate-spin" /> : <Trash2 />} すべてのデータを削除
           </Button>
         </CardContent>
       </Card>
@@ -79,7 +140,7 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ1</p>
+      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ2</p>
     </div>
   );
 }

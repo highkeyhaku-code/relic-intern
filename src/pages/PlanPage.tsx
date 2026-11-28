@@ -50,8 +50,7 @@ export default function PlanPage() {
   };
 
   const revert = async () => {
-    await run(() => repository.revertToDraft(project.id));
-    toast("下書きに戻しました");
+    if (await run(() => repository.revertToDraft(project.id))) toast("下書きに戻しました");
   };
 
   const regenerate = async () => {
@@ -61,8 +60,7 @@ export default function PlanPage() {
     setRegenerating(true);
     try {
       const result = await ai.generateBreakdown({ goal: project.goal, hint: hint.trim() || undefined, revision: project.draft_revision + 1 });
-      await run(() => repository.replaceDraftSteps(project.id, result.steps));
-      setHint("");
+      if (await run(() => repository.replaceDraftSteps(project.id, result.steps))) setHint("");
     } catch {
       toast.error("作り直しに失敗しました");
     } finally {
@@ -73,8 +71,7 @@ export default function PlanPage() {
   const start = async () => {
     // 確定トーストの「元に戻す」は開始後は無効なので閉じる
     toast.dismiss();
-    await run(() => repository.startNextStep(project.id));
-    navigate(`/projects/${project.id}/focus`);
+    if (await run(() => repository.startNextStep(project.id))) navigate(`/projects/${project.id}/focus`);
   };
 
   return (
