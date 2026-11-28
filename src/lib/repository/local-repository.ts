@@ -2,7 +2,8 @@
  * localStorage 版リポジトリ（MVP）
  * フェーズ2で supabase-repository.ts を作り、lib/repository/index.ts の1行を差し替える。
  */
-import { emptyEnvironment, type GeneratedStep, type Project, type ProjectWithSteps, type Step } from "@/types/domain";
+import { emptyEnvironment, type ChatMessage, type GeneratedStep, type Project, type ProjectWithSteps, type Step } from "@/types/domain";
+import { applyOperations, validateOperations } from "@/lib/plan-ops";
 import type { ProjectRepository } from "./types";
 
 const KEY = "breakdown-engine:v1";
@@ -10,6 +11,7 @@ const KEY = "breakdown-engine:v1";
 interface Store {
   projects: Project[];
   steps: Step[];
+  messages: ChatMessage[];
 }
 
 const uid = () => (crypto?.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -18,11 +20,15 @@ const now = () => new Date().toISOString();
 function load(): Store {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw) as Store;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Store>;
+      // MVP 時点のデータ（messages なし）もそのまま読めるようにする
+      return { projects: parsed.projects ?? [], steps: parsed.steps ?? [], messages: parsed.messages ?? [] };
+    }
   } catch {
     /* 壊れていたら初期化 */
   }
-  return { projects: [], steps: [] };
+  return { projects: [], steps: [], messages: [] };
 }
 
 function save(store: Store) {
@@ -184,6 +190,7 @@ export const localRepository: ProjectRepository = {
     const store = load();
     store.projects = store.projects.filter((p) => p.id !== projectId);
     store.steps = store.steps.filter((s) => s.project_id !== projectId);
+    store.messages = store.messages.filter((m) => m.project_id !== projectId);
     save(store);
   },
 
@@ -192,6 +199,77 @@ export const localRepository: ProjectRepository = {
     const s = store.steps.find((x) => x.id === stepId);
     if (s) Object.assign(s, patch);
     save(store);
+  },
+
+  async listMessages(projectId) {
+    return load()
+      .messages.filter((m) => m.project_id === projectId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  },
+
+  async addMessage(input) {
+    const store = load();
+    if (input.operations?.length) {
+      store.messages.forEach((m) => {
+        if (m.project_id === input.project_id && m.proposal_status === "pending") m.proposal_status = "superseded";
+      });
+    }
+    const message: ChatMessage = { ...input, id: uid(), created_at: now() };
+    store.messages.push(message);
+    save(store);
+    return { ...message };
+  },
+
+  async applyProposal(projectId, messageId) {
+    const target = load().messages.find((m) => m.id === messageId);
+    if (!target?.operations || target.proposal_status !== "pending") throw new Error("反映できる変更案がありません");
+    const ops = target.operations;
+    const project = mutate(projectId, (st, p, steps) => {
+      const errors = validateOperations(steps, ops);
+      if (errors.length) throw new Error(errors[0]);
+      const idMap = new Map<string, string>();
+      const applied = applyOperations(steps, ops, {
+        projectId,
+        isDraft: p.status === "drafting",
+        idFor: (op) => {
+          if (!idMap.has(op.temp_id)) idMap.set(op.temp_id, uid());
+          return idMap.get(op.temp_id)!;
+        },
+      });
+      st.steps = [...st.steps.filter((s) => s.project_id !== projectId), ...applied];
+      const m = st.messages.find((x) => x.id === messageId)!;
+      m.snapshot = steps.map((s) => ({ ...s }));
+      m.proposal_status = "applied";
+    });
+    const updated = load().messages.find((m) => m.id === messageId)!;
+    return { project, message: { ...updated } };
+  },
+
+  async discardProposal(messageId) {
+    const store = load();
+    const m = store.messages.find((x) => x.id === messageId);
+    if (!m) throw new Error("メッセージが見つかりません");
+    if (m.proposal_status === "pending") m.proposal_status = "discarded";
+    save(store);
+    return { ...m };
+  },
+
+  async revertProposal(projectId, messageId) {
+    const project = mutate(projectId, (st, p, steps) => {
+      const m = st.messages.find((x) => x.id === messageId);
+      if (!m?.snapshot || m.proposal_status !== "applied") throw new Error("取り消せる変更がありません");
+      // 反映後に作業が進んでいたら、進捗を壊さないよう取り消さない
+      const progressed = steps.some((s) => {
+        const before = m.snapshot!.find((b) => b.id === s.id);
+        return s.status !== (before?.status ?? "pending");
+      });
+      if (progressed || p.status === "completed") throw new Error("反映後に作業が進んだため取り消せません");
+      st.steps = [...st.steps.filter((s) => s.project_id !== projectId), ...m.snapshot.map((s) => ({ ...s, is_draft: p.status === "drafting" }))];
+      m.proposal_status = "reverted";
+      m.snapshot = null;
+    });
+    const updated = load().messages.find((m) => m.id === messageId)!;
+    return { project, message: { ...updated } };
   },
 };
 

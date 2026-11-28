@@ -137,7 +137,7 @@ export default function HomePage() {
             <p className="mx-auto mt-8 flex max-w-md items-start gap-2 rounded-xl bg-muted/70 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                入力した目標テキストのみ、工程の生成のためにAIサービスへ送信されます。
+                工程の生成・調整のため、入力した目標とAIへのメッセージ、工程の内容のみをAIサービスへ送信します。
                 <strong className="text-foreground">個人情報や機密情報は入力しないでください。</strong>
                 計画と進捗はこのブラウザ内にだけ保存されます。
               </span>

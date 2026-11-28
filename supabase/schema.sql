@@ -66,3 +66,33 @@ create policy "own projects" on public.projects
 create policy "own steps" on public.steps
   for all using (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()))
   with check (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()));
+
+-- =============================================================
+-- フェーズ1：AIとの対話（chat_messages）
+-- AIの変更案は operations に保存し、proposal_status で下書き／反映を管理する
+-- =============================================================
+create type proposal_status as enum ('pending', 'applied', 'discarded', 'superseded', 'reverted');
+create type chat_context as enum ('plan', 'focus');
+
+create table public.chat_messages (
+  id               uuid primary key default gen_random_uuid(),
+  project_id       uuid not null references public.projects(id) on delete cascade,
+  role             text not null check (role in ('user', 'assistant')),
+  content          text not null,
+  context          chat_context not null default 'plan',
+  step_id          uuid references public.steps(id) on delete set null,
+  operations       jsonb,            -- PlanOperation[]（add / update / remove / move）
+  proposal_status  proposal_status,
+  snapshot         jsonb,            -- 反映直前の steps（「元に戻す」用）
+  created_at       timestamptz not null default now()
+);
+
+create index chat_messages_project_idx on public.chat_messages(project_id, created_at);
+
+alter table public.chat_messages enable row level security;
+
+create policy "own chat messages" on public.chat_messages
+  for all using (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()))
+  with check (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()));
+
+-- 変更案の反映は、工程の差し替えと履歴更新を1トランザクションで行う RPC（apply_proposal）として実装する想定

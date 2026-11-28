@@ -4,12 +4,23 @@ import { ReferenceLinks } from "./ReferenceLinks";
 import { formatMinutes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Step } from "@/types/domain";
+import type { PreviewStep, StepChange } from "@/lib/plan-ops";
+
+const CHANGE_TAG: Record<StepChange, { label: string; className: string }> = {
+  added: { label: "追加", className: "bg-primary text-primary-foreground" },
+  modified: { label: "修正", className: "bg-offline text-white" },
+  removed: { label: "削除", className: "bg-destructive text-destructive-foreground" },
+  moved: { label: "移動", className: "bg-foreground text-background" },
+};
 
 /**
  * 工程カード
  * is_draft = true のときは Ghost UI（半透明・破線・きらめき）で「AIの提案」であることを示す
  */
-export function StepCard({ step, index, delay = 0 }: { step: Step; index: number; delay?: number }) {
+export function StepCard({ step, index, delay = 0 }: { step: Step | PreviewStep; index: number; delay?: number }) {
+  const change = "change" in step ? step.change : undefined;
+  const previous = "previous" in step ? step.previous : undefined;
+  const removed = change === "removed";
   const ghost = step.is_draft;
   const done = step.status === "done";
   const current = step.status === "in_progress";
@@ -35,7 +46,10 @@ export function StepCard({ step, index, delay = 0 }: { step: Step; index: number
       <div
         className={cn(
           "mb-3 min-w-0 flex-1 rounded-xl border p-4 transition-all duration-500",
-          ghost && "ghost-shimmer border-dashed border-primary/35 bg-card/50 opacity-[0.72]",
+          ghost && !change && "ghost-shimmer border-dashed border-primary/35 bg-card/50 opacity-[0.72]",
+          // AIの変更案（下書き）：変更箇所だけ強調、削除予定は薄く取り消し線
+          change && !removed && "ghost-shimmer border-2 border-dashed border-primary/60 bg-accent/40",
+          removed && "border-dashed border-destructive/50 bg-destructive/5 opacity-60",
           !ghost && "bg-card shadow-sm",
           current && "border-primary/50 shadow-md shadow-primary/10",
           done && "bg-card/60"
@@ -50,8 +64,10 @@ export function StepCard({ step, index, delay = 0 }: { step: Step; index: number
             </span>
           )}
           {current && <span className="ml-auto text-[11px] font-bold text-primary">進行中</span>}
+          {change && <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-bold", !current && "ml-auto", CHANGE_TAG[change].className)}>{CHANGE_TAG[change].label}</span>}
         </div>
-        <h3 className={cn("mt-2 text-[15px] font-bold leading-snug sm:text-base", done && "text-muted-foreground line-through decoration-1")}>{step.title}</h3>
+        {previous && previous.title !== step.title && <p className="mt-2 text-xs text-muted-foreground line-through">{previous.title}</p>}
+        <h3 className={cn("mt-2 text-[15px] font-bold leading-snug sm:text-base", (done || removed) && "text-muted-foreground line-through decoration-1", previous && previous.title !== step.title && "mt-0.5")}>{step.title}</h3>
         <p className={cn("mt-1 text-sm leading-relaxed text-muted-foreground", done && "line-clamp-1")}>{step.description}</p>
         {!done && step.reference_urls.length > 0 && (
           <div className="mt-3">

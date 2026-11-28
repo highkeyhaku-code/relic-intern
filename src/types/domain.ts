@@ -91,3 +91,38 @@ export const emptyEnvironment = (): StepEnvironment => ({
   window_layout: null,
   allowed_app_ids: [],
 });
+
+/* ============================== フェーズ1：AIとの対話 ============================== */
+
+/**
+ * 計画への変更操作。AIはこの形で「変更案（下書き）」を返し、
+ * ユーザーが反映するまで工程データは変わらない。
+ */
+export type PlanOperation =
+  | { type: "add"; temp_id: string; /** null = 先頭に追加 */ after_step_id: string | null; step: GeneratedStep }
+  | { type: "update"; step_id: string; patch: Partial<GeneratedStep> }
+  | { type: "remove"; step_id: string }
+  | { type: "move"; step_id: string; after_step_id: string | null };
+
+/** pending: 下書き表示中 / applied: 反映済み / discarded: 破棄 / superseded: 新しい案に置き換え / reverted: 反映を取り消し */
+export type ProposalStatus = "pending" | "applied" | "discarded" | "superseded" | "reverted";
+
+/** どの画面からの相談か */
+export type ChatContext = "plan" | "focus";
+
+/** chat_messages テーブル */
+export interface ChatMessage {
+  id: string;
+  project_id: string;
+  role: "user" | "assistant";
+  content: string;
+  context: ChatContext;
+  /** 相談時に進行中だった工程 */
+  step_id: string | null;
+  /** AIの変更案（assistant のみ） */
+  operations: PlanOperation[] | null;
+  proposal_status: ProposalStatus | null;
+  /** 反映直前の工程（「元に戻す」用） */
+  snapshot: Step[] | null;
+  created_at: string;
+}

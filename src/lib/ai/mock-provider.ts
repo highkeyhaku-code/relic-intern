@@ -4,6 +4,7 @@
  */
 import type { GeneratedStep } from "@/types/domain";
 import type { AIProvider, BreakdownRequest, BreakdownResult } from "./types";
+import { mockChat } from "./mock-chat";
 
 type Tpl = Omit<GeneratedStep, "reference_urls"> & { urls?: [string, string][] };
 
@@ -114,4 +115,5 @@ export const mockProvider: AIProvider = {
       })),
     };
   },
+  chat: mockChat,
 };
