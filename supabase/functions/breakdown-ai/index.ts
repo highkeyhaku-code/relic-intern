@@ -72,7 +72,8 @@ class HttpError extends Error {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } });
 
-const env = (name: string) => Deno.env.get(name) ?? "";
+// 貼り付け時に入りがちな前後の空白・改行は取り除く
+const env = (name: string) => (Deno.env.get(name) ?? "").trim();
 const MODEL = () => env("ANTHROPIC_MODEL") || "claude-opus-5-5";
 const effortOf = (name: string, fallback: Effort): Effort => {
   const v = env(name) as Effort;
@@ -109,7 +110,8 @@ async function callClaude<T>(opts: { system: string; user: string; schema: Recor
       fallbacks: "default",
     });
   } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) throw new HttpError(500, "AIのAPIキーが正しくありません");
+    if (e instanceof Anthropic.AuthenticationError)
+      throw new HttpError(500, "AIのAPIキーが正しくありません（Secrets の ANTHROPIC_API_KEY に sk-ant-api03- で始まるキーを入れ直してください）");
     if (e instanceof Anthropic.RateLimitError) throw new HttpError(429, "AIが混み合っています。少し待ってからもう一度お試しください");
     if (e instanceof Anthropic.APIConnectionError) throw new HttpError(502, "AIサービスに接続できませんでした");
     if (e instanceof Anthropic.APIError) throw new HttpError(502, `AIサービスでエラーが発生しました（${e.status ?? "-"}）`);
