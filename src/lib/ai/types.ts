@@ -30,6 +30,8 @@ export interface ChatRequest {
   message: string;
   /** 直近の会話（文脈の把握用） */
   history: { role: "user" | "assistant"; content: string }[];
+  /** フェーズ4：登録済みツール（作業環境の変更に使う。名前と種類だけ） */
+  tools?: { id: string; name: string; kind: ToolKind; url: string | null }[];
 }
 
 export interface ChatResult {

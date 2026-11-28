@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, Columns2, Loader2, Maximize, Plus, SquareStack, X } from "lucide-react";
+import { AppWindow, Check, Columns2, EyeOff, Loader2, Maximize, PanelsTopLeft, Plus, SquareStack, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ToolIcon } from "@/components/tools/ToolIcon";
 import { desktop } from "@/lib/desktop";
-import { LAYOUT_LABEL, hostOf, normalizeEnv } from "@/lib/environment";
+import { BROWSER_MODE_LABEL, LAYOUT_LABEL, browserModeOf, hostOf, normalizeEnv } from "@/lib/environment";
 import { cn } from "@/lib/utils";
-import type { Step, StepEnvironment, Tool, ToolBinding, WindowLayout } from "@/types/domain";
+import type { BrowserMode, Step, StepEnvironment, Tool, ToolBinding, WindowLayout } from "@/types/domain";
 
 /** 工程ごとの作業環境（開くツール・ページ・整列）を編集 */
 export function EnvironmentDialog({
@@ -38,6 +38,8 @@ export function EnvironmentDialog({
   const toggleTool = (id: string) => setEnv((e) => ({ ...e, app_ids: e.app_ids.includes(id) ? e.app_ids.filter((x) => x !== id) : [...e.app_ids, id] }));
   const toggleUrl = (url: string) => setEnv((e) => ({ ...e, open_urls: e.open_urls.includes(url) ? e.open_urls.filter((x) => x !== url) : [...e.open_urls, url] }));
   const refUrls = step.reference_urls.map((r) => r.url);
+  const siteCount = env.app_ids.filter((id) => tools.find((t) => t.id === id)?.kind === "site").length;
+  const pageCount = siteCount + env.open_urls.length;
   const extraUrls = env.open_urls.filter((u) => !refUrls.includes(u));
   const addUrl = () => {
     const u = customUrl.trim();
@@ -142,7 +144,7 @@ export function EnvironmentDialog({
           </section>
 
           <section>
-            <p className="mb-2 text-xs font-bold text-muted-foreground">ウィンドウの並べ方</p>
+            <p className="mb-2 text-xs font-bold text-muted-foreground">画面への出し方</p>
             <div className="grid grid-cols-3 gap-1.5">
               {(["split", "focus", "none"] as WindowLayout[]).map((l) => {
                 const Icon = l === "split" ? Columns2 : l === "focus" ? Maximize : SquareStack;
@@ -160,6 +162,42 @@ export function EnvironmentDialog({
                 );
               })}
             </div>
+            {pageCount >= 2 && (
+              <div className="mt-3">
+                <p className="mb-1.5 text-[11px] font-bold text-muted-foreground">ブラウザのページ（{pageCount}つ）</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(["windows", "tabs"] as BrowserMode[]).map((m) => {
+                    const Icon = m === "windows" ? PanelsTopLeft : AppWindow;
+                    const on = browserModeOf(env) === m;
+                    return (
+                      <button
+                        key={m}
+                        onClick={() => setEnv((e) => ({ ...e, browser_mode: m }))}
+                        aria-pressed={on}
+                        className={cn("flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[11px] font-medium", on ? "border-primary bg-accent text-primary" : "text-muted-foreground hover:bg-secondary/60")}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {BROWSER_MODE_LABEL[m]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                checked={env.hide_others}
+                onChange={(e) => setEnv((x) => ({ ...x, hide_others: e.target.checked }))}
+              />
+              <span className="text-sm">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <EyeOff className="h-3.5 w-3.5 text-muted-foreground" /> 計画にないウィンドウを最小化する
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">始めるときに対象を一覧で確認できます。閉じることはありません。</span>
+              </span>
+            </label>
           </section>
         </div>
 

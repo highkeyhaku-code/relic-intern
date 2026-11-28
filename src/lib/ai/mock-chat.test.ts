@@ -16,8 +16,13 @@ const mk = (i: number, title: string, status: Step["status"] = "pending"): Step 
 });
 const steps = [mk(0, "作りたいものを3行で書き出す", "done"), mk(1, "似たサービスを3つ調べる", "in_progress"), mk(2, "画面のラフを手書きする"), mk(3, "開発環境をセットアップする"), mk(4, "公開して誰か1人に見せる")];
 
-async function say(message: string) {
-  const p = mockChat({ goal: "g", steps, current_step_id: "s1", context: "plan", message, history: [] });
+const tools = [
+  { id: "code", name: "VS Code", kind: "app" as const, url: null },
+  { id: "figma", name: "Figma", kind: "site" as const, url: "https://www.figma.com" },
+];
+
+async function say(message: string, context: "plan" | "focus" = "plan") {
+  const p = mockChat({ goal: "g", steps, current_step_id: "s1", context, message, history: [], tools });
   await vi.runAllTimersAsync();
   const r = await p;
   return { ...r, titles: applyOperations(steps, r.operations, { projectId: "p", isDraft: false }).map((s) => s.title), errors: validateOperations(steps, r.operations) };
@@ -49,5 +54,26 @@ describe("mockChat", () => {
   it("「4番目を細かく分けて」→ 3つに分割", async () => {
     const r = await say("４番目をもっと細かく分けて");
     expect(r.titles.filter((t) => t.startsWith("開発環境をセットアップする："))).toHaveLength(3);
+  });
+
+  it("「4番目は VS Code と Figma を左右に並べて」→ 作業環境の変更案", async () => {
+    const r = await say("4番目は VS Code と Figma を左右に並べて");
+    expect(r.operations).toHaveLength(1);
+    expect(r.operations[0]).toMatchObject({ type: "environment", step_id: "s3", environment: { app_ids: ["code", "figma"], window_layout: "split" } });
+  });
+
+  it("「他のウィンドウは最小化して」（集中画面）→ 今の工程に設定", async () => {
+    const r = await say("他のウィンドウは最小化して", "focus");
+    expect(r.operations[0]).toMatchObject({ type: "environment", step_id: "s1", environment: { hide_others: true } });
+  });
+
+  it("「3番目のページはタブでまとめて」→ タブに", async () => {
+    const r = await say("3番目のページはタブでまとめて");
+    expect(r.operations[0]).toMatchObject({ type: "environment", step_id: "s2", environment: { browser_mode: "tabs" } });
+  });
+
+  it("完了済みの工程の作業環境は変えない", async () => {
+    const r = await say("1番目で VS Code を開いて");
+    expect(r.operations).toEqual([]);
   });
 });

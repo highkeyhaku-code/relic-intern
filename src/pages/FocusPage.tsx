@@ -13,6 +13,7 @@ import { desktop } from "@/lib/desktop";
 import { pinWidgetProject } from "@/lib/sync";
 import { PreflightDialog } from "@/components/env/PreflightDialog";
 import { EnvironmentChips } from "@/components/env/EnvironmentChips";
+import { EnvironmentDialog } from "@/components/env/EnvironmentDialog";
 import { useTools } from "@/hooks/useTools";
 import { buildPreflight, hasEnvironment, isPreflightEmpty, normalizeEnv, type Preflight } from "@/lib/environment";
 import type { ProjectWithSteps, StepEnvironment } from "@/types/domain";
@@ -33,7 +34,8 @@ export default function FocusPage() {
   const chat = useChat(project, setProject, "focus");
   const [chatOpen, setChatOpen] = useState(false);
   const { tools, bindings, loaded: toolsLoaded } = useTools();
-  const [preflight, setPreflight] = useState<{ plan: Preflight; title: string } | null>(null);
+  const [preflight, setPreflight] = useState<{ plan: Preflight; title: string; prevEnv: StepEnvironment | null } | null>(null);
+  const [envEditing, setEnvEditing] = useState(false);
   const [params, setParams] = useSearchParams();
   const [celebrating, setCelebrating] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -52,7 +54,18 @@ export default function FocusPage() {
     const cur = p.steps.find((s) => s.id === p.current_step_id);
     if (!cur) return;
     const plan = buildPreflight(prevEnv, normalizeEnv(cur.environment), tools, bindings);
-    if (!isPreflightEmpty(plan)) setPreflight({ plan, title: cur.title });
+    if (!isPreflightEmpty(plan)) setPreflight({ plan, title: cur.title, prevEnv });
+  };
+
+  /** 今の工程の作業環境を保存（事前確認を開いていれば、内容を作り直す） */
+  const saveCurrentEnv = async (env: StepEnvironment) => {
+    if (!project?.current_step_id) return;
+    const p = await run(() => repository.setStepEnvironments(project.id, { [project.current_step_id!]: env }));
+    if (p && preflight) {
+      setPreflight(null);
+      const plan = buildPreflight(preflight.prevEnv, env, tools, bindings);
+      setPreflight(isPreflightEmpty(plan) ? null : { plan, title: preflight.title, prevEnv: preflight.prevEnv });
+    }
   };
 
   // 計画画面・ウィジェットから「?preflight=1」で来たら、読み込み後に事前確認を出す
@@ -173,12 +186,14 @@ export default function FocusPage() {
             {current.estimated_minutes && <span className="text-muted-foreground">目安 {formatMinutes(current.estimated_minutes)}</span>}
           </div>
 
-          {desktop && hasEnvironment(normalizeEnv(current.environment)) && (
+          {desktop && (
             <div className="mt-5 flex flex-wrap items-center gap-2">
-              <EnvironmentChips env={normalizeEnv(current.environment)} tools={tools} />
-              <Button variant="outline" size="sm" className="h-8" onClick={() => openPreflight(project, null)}>
-                <Rocket /> 作業環境を準備
-              </Button>
+              <EnvironmentChips env={normalizeEnv(current.environment)} tools={tools} onEdit={() => setEnvEditing(true)} />
+              {hasEnvironment(normalizeEnv(current.environment)) && (
+                <Button variant="outline" size="sm" className="h-8" onClick={() => openPreflight(project, null)}>
+                  <Rocket /> 作業環境を準備
+                </Button>
+              )}
             </div>
           )}
 
@@ -246,7 +261,13 @@ export default function FocusPage() {
         </div>
       </main>
 
-      <PreflightDialog preflight={preflight?.plan ?? null} stepTitle={preflight?.title ?? ""} onClose={() => setPreflight(null)} />
+      <PreflightDialog
+        preflight={envEditing ? null : preflight?.plan ?? null}
+        stepTitle={preflight?.title ?? ""}
+        onClose={() => setPreflight(null)}
+        onEdit={() => setEnvEditing(true)}
+      />
+      <EnvironmentDialog open={envEditing} onOpenChange={setEnvEditing} step={current ?? null} tools={tools} bindings={bindings} onSave={saveCurrentEnv} />
 
       <Dialog open={chatOpen} onOpenChange={setChatOpen}>
         <DialogContent className="flex h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom)] sm:h-[680px] sm:max-w-lg sm:p-0">

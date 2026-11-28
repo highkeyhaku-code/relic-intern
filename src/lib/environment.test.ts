@@ -3,7 +3,7 @@
  * 前の工程 → 次の工程で「開く／そのまま使う／最小化する」を正しく決められるか
  */
 import { describe, expect, it } from "vitest";
-import { buildPreflight, isPreflightEmpty, resolveItems, toApplyRequest } from "./environment";
+import { browserModeOf, buildPreflight, isPreflightEmpty, otherWindows, resolveItems, toApplyRequest } from "./environment";
 import { emptyEnvironment, type StepEnvironment, type Tool, type WindowLayout } from "@/types/domain";
 
 const tool = (id: string, kind: Tool["kind"], name: string, url: string | null = null): Tool => ({ id, user_id: null, kind, name, url, created_at: "" });
@@ -20,7 +20,13 @@ const bindings = {
   notes: { path: "/apps/notes", process_name: "Notes" },
   doc: { path: "/docs/a.docx", process_name: null },
 };
-const env = (ids: string[], urls: string[] = [], layout: WindowLayout | null = "split"): StepEnvironment => ({ ...emptyEnvironment(), app_ids: ids, open_urls: urls, window_layout: layout });
+const env = (ids: string[], urls: string[] = [], layout: WindowLayout | null = "split", extra: Partial<StepEnvironment> = {}): StepEnvironment => ({
+  ...emptyEnvironment(),
+  app_ids: ids,
+  open_urls: urls,
+  window_layout: layout,
+  ...extra,
+});
 const labels = (items: { label: string }[]) => items.map((i) => i.label).sort();
 
 describe("resolveItems：工程の環境 → 開くものの一覧", () => {
@@ -83,11 +89,58 @@ describe("buildPreflight：前の工程 → 次の工程の差分", () => {
   });
 });
 
+describe("ブラウザのページの開き方（別ウィンドウ／タブ）", () => {
+  it("未設定なら、左右に並べるときは別ウィンドウ・それ以外はタブ", () => {
+    expect(browserModeOf(env(["code"], [], "split"))).toBe("windows");
+    expect(browserModeOf(env(["code"], [], "focus"))).toBe("tabs");
+  });
+
+  it("別ウィンドウなら、ページの数だけウィンドウを並べる（VS Code＋ページ2つ＝3つ）", () => {
+    const p = buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"], "split", { browser_mode: "windows" }), tools, bindings);
+    expect(p.windowCount).toBe(3);
+  });
+
+  it("タブでまとめるなら、ブラウザは1ウィンドウ（VS Code＋ブラウザ＝2つ）", () => {
+    const p = buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"], "split", { browser_mode: "tabs" }), tools, bindings);
+    expect(p.windowCount).toBe(2);
+    expect(p.browserMode).toBe("tabs");
+  });
+});
+
+describe("計画にないウィンドウの最小化", () => {
+  const list = {
+    browser: "chrome",
+    windows: [
+      { id: "1", process: "Code", title: "main.ts - VS Code" },
+      { id: "2", process: "chrome", title: "YouTube" },
+      { id: "3", process: "Slack", title: "Slack" },
+      { id: "4", process: "explorer", title: "ダウンロード" },
+    ],
+  };
+
+  it("これから使うアプリ・ブラウザは候補から外し、それ以外を候補にする", () => {
+    const p = buildPreflight(null, env(["code"], ["https://mdn.dev"], "split", { hide_others: true }), tools, bindings);
+    expect(otherWindows(p, list).map((w) => w.process)).toEqual(["Slack", "explorer"]);
+  });
+
+  it("ページを開かない工程なら、ブラウザも候補になる", () => {
+    const p = buildPreflight(null, env(["code"], [], "focus", { hide_others: true }), tools, bindings);
+    expect(otherWindows(p, list).map((w) => w.process)).toEqual(["chrome", "Slack", "explorer"]);
+  });
+
+  it("「計画にないウィンドウを最小化」だけでも事前確認を出す", () => {
+    expect(isPreflightEmpty(buildPreflight(null, env([], [], null, { hide_others: true }), tools, bindings))).toBe(false);
+  });
+});
+
 describe("toApplyRequest：デスクトップ版への実行依頼", () => {
-  it("アプリは登録パス、ページは URL として渡す", () => {
-    const req = toApplyRequest(buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"]), tools, bindings));
-    expect(req.open[0]).toMatchObject({ kind: "app", path: "/apps/code", process_name: "Code" });
-    expect(req.open.filter((o) => o.kind === "url").map((o) => o.url)).toEqual(["https://www.figma.com", "https://mdn.dev"]);
+  it("アプリは登録パス、ページは URL、承認したウィンドウだけ最小化", () => {
+    const p = buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"], "split", { browser_mode: "windows", hide_others: true }), tools, bindings);
+    const req = toApplyRequest(p, ["slack-window"]);
+    expect(req.open).toEqual([{ kind: "app", label: "VS Code", path: "/apps/code", process_name: "Code" }]);
+    expect(req.urls.map((u) => u.url)).toEqual(["https://www.figma.com", "https://mdn.dev"]);
+    expect(req.browser_mode).toBe("windows");
     expect(req.layout).toBe("split");
+    expect(req.minimize_window_ids).toEqual(["slack-window"]);
   });
 });

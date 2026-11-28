@@ -44,7 +44,9 @@ export const edgeProvider: AIProvider = {
   },
   async chat(req) {
     // 工程はAIに必要な項目だけ送る
-    const steps = req.steps.map(({ id, title, description, work_type, estimated_minutes, status }) => ({ id, title, description, work_type, estimated_minutes, status }));
+    const steps = req.steps.map(({ id, title, description, work_type, estimated_minutes, status, reference_urls, environment }) => ({
+      id, title, description, work_type, estimated_minutes, status, reference_urls, environment,
+    }));
     return (await invoke<ChatResult>({ action: "chat", ...req, steps })) ?? mockProvider.chat(req);
   },
   async suggestEnvironment(req) {

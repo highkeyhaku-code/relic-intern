@@ -7,14 +7,14 @@ import type { ChatController } from "@/hooks/useChat";
 import type { ChatContext, ProjectWithSteps } from "@/types/domain";
 
 const QUICK: Record<ChatContext, string[]> = {
-  plan: ["2番目をもっと細かく分けて", "最後の工程を削除して", "『参考書を買う』を最初に追加して", "1番目と2番目を入れ替えて"],
-  focus: ["詰まった", "やる気が出ない", "時間がない", "今の工程を細かく分けて"],
+  plan: ["2番目をもっと細かく分けて", "最後の工程を削除して", "『参考書を買う』を最初に追加して", "2番目の作業環境：ページはタブでまとめて"],
+  focus: ["詰まった", "やる気が出ない", "時間がない", "他のウィンドウは最小化して"],
 };
 
 const INTRO: Record<ChatContext, { title: string; body: string }> = {
   plan: {
     title: "AIと計画を調整",
-    body: "工程の追加・削除・修正・並べ替えを話しかけるだけで提案します。提案は下書きとして表示され、「反映する」まで計画は変わりません。",
+    body: "工程の追加・削除・修正・並べ替えや、工程ごとの作業環境（開くアプリ・ページ・並べ方）の変更を、話しかけるだけで提案します。提案は下書きとして表示され、「反映する」まで計画は変わりません。",
   },
   focus: {
     title: "作業中の相談",
@@ -75,6 +75,7 @@ export function ChatPanel({ chat, project, context, className }: Props) {
                 <ProposalCard
                   message={m}
                   steps={project.steps}
+                  tools={chat.tools}
                   busy={chat.busyId === m.id}
                   canRevert={chat.lastAppliedId === m.id}
                   onApply={() => chat.apply(m.id)}

@@ -2,7 +2,7 @@ import { ArrowUpDown, Check, Loader2, Minus, Pencil, Plus, Undo2, X } from "luci
 import { Button } from "@/components/ui/button";
 import { describeOperations, type StepChange } from "@/lib/plan-ops";
 import { cn } from "@/lib/utils";
-import type { ChatMessage, Step } from "@/types/domain";
+import type { ChatMessage, Step, Tool } from "@/types/domain";
 
 const ICON: Record<StepChange, typeof Plus> = { added: Plus, modified: Pencil, removed: Minus, moved: ArrowUpDown };
 const COLOR: Record<StepChange, string> = {
@@ -22,6 +22,7 @@ const STATUS_TEXT: Record<string, string> = {
 interface Props {
   message: ChatMessage;
   steps: Step[];
+  tools?: Tool[];
   busy: boolean;
   canRevert: boolean;
   onApply: () => void;
@@ -30,12 +31,13 @@ interface Props {
 }
 
 /** AIの変更案（下書き）カード */
-export function ProposalCard({ message, steps, busy, canRevert, onApply, onDiscard, onRevert }: Props) {
+export function ProposalCard({ message, steps, tools = [], busy, canRevert, onApply, onDiscard, onRevert }: Props) {
   if (!message.operations?.length) return null;
   const status = message.proposal_status;
   const pending = status === "pending";
   // 反映済みの案は反映前の工程（snapshot）を基準に説明する
-  const items = describeOperations(message.snapshot ?? steps, message.operations);
+  const toolName = (id: string) => tools.find((t) => t.id === id)?.name ?? "ツール";
+  const items = describeOperations(message.snapshot ?? steps, message.operations, toolName);
 
   return (
     <div className={cn("mt-2 rounded-xl border bg-card p-3 text-left", pending ? "ghost-shimmer border-dashed border-primary/50" : "opacity-80")}>

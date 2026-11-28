@@ -12,10 +12,19 @@ export interface DetectedApp {
 
 /** electron/os.ts の ApplyRequest と同じ形 */
 export interface ApplyRequest {
-  open: { kind: "app" | "file" | "folder" | "url"; label: string; path?: string; url?: string; process_name?: string | null }[];
+  open: { kind: "app" | "file" | "folder"; label: string; path: string; process_name?: string | null }[];
+  urls: { label: string; url: string }[];
+  browser_mode: "windows" | "tabs";
   arrange: { label: string; process_name?: string | null; browser?: boolean }[];
   layout: "none" | "split" | "focus";
   minimize: { label: string; process_name?: string | null; browser?: boolean }[];
+  minimize_window_ids: string[];
+}
+
+export interface OpenWindow {
+  id: string;
+  process: string;
+  title: string;
 }
 
 export interface ActionResult {
@@ -52,6 +61,8 @@ export interface DesktopBridge {
   env: {
     apply(req: ApplyRequest): Promise<ActionResult[]>;
     diagnose(items: { label: string; process_name?: string | null; browser?: boolean }[]): Promise<DiagnoseResult>;
+    /** 今開いているウィンドウ（計画にないものを最小化する候補） */
+    listWindows(): Promise<{ browser: string; windows: OpenWindow[]; error?: string }>;
     dryRunLog(): Promise<{ action: string; detail: unknown }[] | null>;
   };
 }

@@ -12,7 +12,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, screen, 
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { applyEnvironment, diagnose, dryRunLog, loadBindings, pickPath, scanInstalledApps, setBinding, type ApplyRequest } from "./os";
+import { applyEnvironment, diagnose, dryRunLog, listWindows, loadBindings, pickPath, scanInstalledApps, setBinding, shutdownOs, type ApplyRequest } from "./os";
 
 const DEV_URL = process.env.ELECTRON_START_URL; // 開発時：Vite の URL（例 http://localhost:5173）
 const SCHEME = "app";
@@ -210,6 +210,7 @@ function registerIpc() {
   ipcMain.handle("tools:set-binding", (_e, toolId: string, binding: { path: string; process_name: string | null } | null) => setBinding(String(toolId), binding));
   ipcMain.handle("env:apply", (_e, req: ApplyRequest) => applyEnvironment(sanitize(req)));
   ipcMain.handle("env:diagnose", (_e, items: Parameters<typeof diagnose>[0]) => diagnose(Array.isArray(items) ? items.slice(0, 30) : []));
+  ipcMain.handle("env:list-windows", () => listWindows());
   ipcMain.handle("env:dry-run-log", () => (process.env.BREAKDOWN_OS_DRYRUN === "1" ? dryRunLog : null));
 }
 
@@ -219,11 +220,16 @@ function registerIpc() {
  */
 function sanitize(req: ApplyRequest): ApplyRequest {
   const registered = new Set(Object.values(loadBindings()).map((b) => b.path));
-  const open = (Array.isArray(req?.open) ? req.open : [])
-    .filter((o) => (o.kind === "url" ? typeof o.url === "string" && /^https?:\/\//i.test(o.url) : typeof o.path === "string" && registered.has(o.path)))
-    .slice(0, 12);
-  const layout = req?.layout === "split" || req?.layout === "focus" ? req.layout : "none";
-  return { open, arrange: Array.isArray(req?.arrange) ? req.arrange.slice(0, 12) : [], minimize: Array.isArray(req?.minimize) ? req.minimize.slice(0, 20) : [], layout };
+  const list = <T,>(v: T[] | undefined, max: number) => (Array.isArray(v) ? v.slice(0, max) : []);
+  return {
+    open: list(req?.open, 12).filter((o) => typeof o?.path === "string" && registered.has(o.path) && ["app", "file", "folder"].includes(o.kind)),
+    urls: list(req?.urls, 8).filter((u) => typeof u?.url === "string" && /^https?:\/\//i.test(u.url)),
+    browser_mode: req?.browser_mode === "tabs" ? "tabs" : "windows",
+    arrange: list(req?.arrange, 12),
+    layout: req?.layout === "split" || req?.layout === "focus" ? req.layout : "none",
+    minimize: list(req?.minimize, 20),
+    minimize_window_ids: list(req?.minimize_window_ids, 40).map(String),
+  };
 }
 
 /* ---------------- 起動 ---------------- */
@@ -246,6 +252,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", () => {
     quitting = true;
   });
+  app.on("will-quit", () => shutdownOs());
   app.whenReady().then(() => {
     if (!DEV_URL) registerAppProtocol();
     registerIpc();

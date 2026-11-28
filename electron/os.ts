@@ -15,6 +15,7 @@
  * ------------------------------------------------------------
  */
 import { app, dialog, screen, shell, type BrowserWindow } from "electron";
+import { layoutRects } from "./layout";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,27 +28,27 @@ export interface ToolBinding {
 }
 
 export interface OpenItem {
-  /** app / file / folder：登録ツール（パス） / url：ブラウザで開く */
-  kind: "app" | "file" | "folder" | "url";
+  /** 登録ツール（パス）。URL は urls で渡す */
+  kind: "app" | "file" | "folder";
   label: string;
-  path?: string;
-  url?: string;
+  path: string;
   process_name?: string | null;
-}
-
-export interface MinimizeItem {
-  label: string;
-  process_name?: string | null;
-  /** 既定のブラウザ（URL・サイトを開いていたもの） */
-  browser?: boolean;
 }
 
 export interface ApplyRequest {
+  /** 開く登録ツール */
   open: OpenItem[];
-  /** 整列の対象（開いたもの＋すでに開いていて引き続き使うもの）。並べる順番 */
+  /** ブラウザで開くページ */
+  urls: { label: string; url: string }[];
+  /** windows：1ページ＝1ウィンドウで並べる / tabs：1つのウィンドウにタブでまとめる */
+  browser_mode: "windows" | "tabs";
+  /** 並べる対象（この順に配置）。browser はブラウザのウィンドウ（今開いたもの、なければ既存の最前面） */
   arrange: { label: string; process_name?: string | null; browser?: boolean }[];
   layout: "none" | "split" | "focus";
-  minimize: MinimizeItem[];
+  /** 前の工程だけで使ったもの（プロセス単位で最小化） */
+  minimize: { label: string; process_name?: string | null; browser?: boolean }[];
+  /** 計画にないウィンドウのうち、事前確認で承認されたもの（ウィンドウ単位で最小化） */
+  minimize_window_ids: string[];
 }
 
 export interface ActionResult {
@@ -55,6 +56,14 @@ export interface ActionResult {
   label: string;
   ok: boolean;
   message?: string;
+}
+
+export interface WinInfo {
+  id: string;
+  pid: number;
+  process: string;
+  title: string;
+  minimized?: boolean;
 }
 
 export interface DetectedApp {
@@ -198,23 +207,351 @@ export async function pickPath(win: BrowserWindow | null, kind: "app" | "file" |
   return { name: path.basename(p, ext), path: p, process_name: processName };
 }
 
+/* ============================== ウィンドウ操作（OSごとのアダプター） ============================== */
+
+type Rect = { x: number; y: number; width: number; height: number };
+
+interface WindowAdapter {
+  /** 画面に出ているウィンドウ（前面から順。自分自身＝Breakdown は除く） */
+  list(): Promise<WinInfo[]>;
+  /** 見た目の位置・大きさを rect に合わせる（rect は DIP。物理ピクセルへの変換はアダプター側） */
+  move(win: WinInfo, rect: Rect): Promise<boolean>;
+  /** 最小化（閉じない） */
+  minimize(win: WinInfo): Promise<boolean>;
+}
+
+const sameProc = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+/* ---------- Windows：常駐させた PowerShell から user32.dll を呼ぶ ---------- */
+
+const WIN_HELPER = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class BdWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
+  [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetCloaked(IntPtr h, int attr, out int v, int size);
+  // 拡大率（125% など）を考慮して物理ピクセルで扱う
+  static void Aware() { try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { } }
+  public static List<IntPtr> List() {
+    Aware();
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h) || GetWindowTextLength(h) == 0 || GetWindow(h, 4) != IntPtr.Zero) return true;
+      if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+      int cloaked;
+      if (DwmGetCloaked(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+      var cls = new StringBuilder(256);
+      GetClassName(h, cls, 256);
+      var c = cls.ToString();
+      if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return true;
+      list.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
+  public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+  public static string Title(IntPtr h) { var sb = new StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
+  public static bool Minimized(IntPtr h) { return IsIconic(h); }
+  public static bool Move(IntPtr h, int x, int y, int w, int ht) {
+    Aware();
+    ShowWindow(h, 9);
+    if (!SetWindowPos(h, IntPtr.Zero, x, y, w, ht, 0x0004 | 0x0040)) return false;
+    // Windows 10/11 の見えない縁の分を補正して、見た目を rect にぴったり合わせる
+    RECT wr, fr;
+    if (GetWindowRect(h, out wr) && DwmGetWindowAttribute(h, 9, out fr, Marshal.SizeOf(typeof(RECT))) == 0) {
+      int l = fr.Left - wr.Left, t = fr.Top - wr.Top, r = wr.Right - fr.Right, b = wr.Bottom - fr.Bottom;
+      if (l != 0 || t != 0 || r != 0 || b != 0) SetWindowPos(h, IntPtr.Zero, x - l, y - t, w + l + r, ht + t + b, 0x0004 | 0x0040);
+    }
+    return true;
+  }
+  public static bool Minimize(IntPtr h) { return ShowWindow(h, 7); }
+}
+"@
+function Send($obj) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 6)); [Console]::Out.Flush() }
+Send @{ ready = $true }
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  $req = $null
+  try {
+    $req = $line | ConvertFrom-Json
+    if ($req.op -eq 'list') {
+      $names = @{}
+      foreach ($p in Get-Process) { $names[[uint32]$p.Id] = $p.ProcessName }
+      $wins = New-Object System.Collections.ArrayList
+      foreach ($h in [BdWin]::List()) {
+        $wp = [BdWin]::Pid($h)
+        [void]$wins.Add(@{ id = [string]$h.ToInt64(); pid = [int]$wp; process = [string]$names[$wp]; title = [BdWin]::Title($h); minimized = [BdWin]::Minimized($h) })
+      }
+      Send @{ rid = $req.rid; ok = $true; windows = @($wins) }
+    } elseif ($req.op -eq 'move') {
+      $ok = [BdWin]::Move([IntPtr][long]$req.id, [int]$req.x, [int]$req.y, [int]$req.w, [int]$req.h)
+      Send @{ rid = $req.rid; ok = $ok }
+    } elseif ($req.op -eq 'minimize') {
+      [void][BdWin]::Minimize([IntPtr][long]$req.id)
+      Send @{ rid = $req.rid; ok = $true }
+    } else {
+      Send @{ rid = $req.rid; ok = $false; error = 'unknown-op' }
+    }
+  } catch {
+    Send @{ rid = $(if ($req) { $req.rid } else { $null }); ok = $false; error = $_.Exception.Message }
+  }
+}
+`;
+
+class WinHelper {
+  private proc: ReturnType<typeof spawn> | null = null;
+  private buf = "";
+  private rid = 0;
+  private pending = new Map<number, (v: Record<string, unknown>) => void>();
+  private ready: Promise<void> | null = null;
+
+  private start() {
+    const encoded = Buffer.from(WIN_HELPER, "utf16le").toString("base64");
+    const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], { windowsHide: true });
+    this.proc = proc;
+    this.ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("ウィンドウ操作の準備に時間がかかりすぎました")), 20000);
+      proc.stdout!.on("data", (chunk: Buffer) => {
+        this.buf += chunk.toString("utf8");
+        let i: number;
+        while ((i = this.buf.indexOf("\n")) >= 0) {
+          const line = this.buf.slice(0, i).trim();
+          this.buf = this.buf.slice(i + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line) as Record<string, unknown>;
+            if (msg.ready) {
+              clearTimeout(timer);
+              resolve();
+            } else if (typeof msg.rid === "number") {
+              this.pending.get(msg.rid)?.(msg);
+              this.pending.delete(msg.rid);
+            }
+          } catch {
+            /* PowerShell の警告などは無視 */
+          }
+        }
+      });
+      proc.on("exit", () => {
+        clearTimeout(timer);
+        reject(new Error("PowerShell が終了しました"));
+        for (const r of this.pending.values()) r({ ok: false, error: "helper-exited" });
+        this.pending.clear();
+        this.proc = null;
+        this.ready = null;
+      });
+      proc.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+  }
+
+  async call(op: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (!this.proc) this.start();
+    await this.ready;
+    const rid = ++this.rid;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(rid);
+        resolve({ ok: false, error: "timeout" });
+      }, 15000);
+      this.pending.set(rid, (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      });
+      this.proc!.stdin!.write(JSON.stringify({ rid, op, ...args }) + "\n");
+    });
+  }
+
+  stop() {
+    this.proc?.stdin?.end();
+    this.proc?.kill();
+    this.proc = null;
+  }
+}
+
+const winHelper = new WinHelper();
+
+const windowsAdapter: WindowAdapter = {
+  async list() {
+    const r = await winHelper.call("list");
+    const wins = (r.windows as WinInfo[] | undefined) ?? [];
+    return wins.filter((w) => w.pid !== process.pid);
+  },
+  async move(win, rect) {
+    const p = screen.dipToScreenRect(null, rect); // 拡大率を反映した物理ピクセル
+    return !!(await winHelper.call("move", { id: win.id, x: p.x, y: p.y, w: p.width, h: p.height })).ok;
+  },
+  async minimize(win) {
+    return !!(await winHelper.call("minimize", { id: win.id })).ok;
+  },
+};
+
+/* ---------- macOS：System Events（アクセシビリティの許可が必要） ---------- */
+
+const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+const macAdapter: WindowAdapter = {
+  async list() {
+    const own = app.getName();
+    const script = `set out to ""
+tell application "System Events"
+  repeat with p in (every process whose visible is true and background only is false)
+    set pn to name of p
+    set i to 0
+    repeat with w in (windows of p)
+      set i to i + 1
+      set out to out & pn & tab & i & tab & (name of w as text) & linefeed
+    end repeat
+  end repeat
+end tell
+return out`;
+    const r = await run("osascript", ["-e", script]);
+    if (r.code !== 0) throw new Error(/-1719|-25211|assistive/i.test(r.stderr) ? "accessibility-denied" : r.stderr.trim());
+    return r.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [proc, idx, ...title] = line.split("\t");
+        return { id: `${proc}\t${idx}`, pid: 0, process: proc, title: title.join("\t") };
+      })
+      .filter((w) => w.process !== own && w.process !== "Electron");
+  },
+  async move(win, rect) {
+    const [proc, idx] = win.id.split("\t");
+    const r = await run("osascript", [
+      "-e",
+      `tell application "System Events" to tell process ${q(proc)}
+  set value of attribute "AXMinimized" of window ${idx} to false
+  set position of window ${idx} to {${Math.round(rect.x)}, ${Math.round(rect.y)}}
+  set size of window ${idx} to {${Math.round(rect.width)}, ${Math.round(rect.height)}}
+end tell`,
+    ]);
+    return r.code === 0;
+  },
+  async minimize(win) {
+    const [proc, idx] = win.id.split("\t");
+    const r = await run("osascript", ["-e", `tell application "System Events" to tell process ${q(proc)} to set value of attribute "AXMinimized" of window ${idx} to true`]);
+    return r.code === 0;
+  },
+};
+
+/* ---------- Linux：wmctrl ---------- */
+
+const linuxAdapter: WindowAdapter = {
+  async list() {
+    const r = await run("wmctrl", ["-lpx"]);
+    if (r.code !== 0) throw new Error("wmctrl-not-installed");
+    return r.stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [id, , pid, wmClass, , ...title] = line.split(/\s+/);
+        let proc = (wmClass ?? "").split(".")[0];
+        try {
+          proc = fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim() || proc;
+        } catch {
+          /* 別ユーザーのプロセスなど */
+        }
+        return { id, pid: Number(pid), process: proc, title: title.join(" ") };
+      })
+      .filter((w) => w.pid !== process.pid);
+  },
+  async move(win, rect) {
+    await run("wmctrl", ["-i", "-r", win.id, "-b", "remove,maximized_vert,maximized_horz"]);
+    const r = await run("wmctrl", ["-i", "-r", win.id, "-e", `0,${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`]);
+    return r.code === 0;
+  },
+  async minimize(win) {
+    const r = await run("xdotool", ["windowminimize", win.id]);
+    if (r.code === 0) return true;
+    return (await run("wmctrl", ["-i", "-r", win.id, "-b", "add,hidden"])).code === 0;
+  },
+};
+
+/* ---------- ドライラン：OS を触らず、仮想のウィンドウで動きを記録（テスト用） ---------- */
+
+class FakeWindowManager implements WindowAdapter {
+  windows: WinInfo[] = [];
+  private seq = 0;
+  constructor() {
+    try {
+      const preset = JSON.parse(process.env.BREAKDOWN_FAKE_WINDOWS ?? "[]") as { process: string; title: string }[];
+      for (const w of preset) this.add(w.process, w.title);
+    } catch {
+      /* なし */
+    }
+  }
+  add(processName: string, title: string) {
+    const win = { id: `fake-${++this.seq}`, pid: 10000 + this.seq, process: processName, title, minimized: false };
+    this.windows.unshift(win); // 開いたものが最前面
+    return win;
+  }
+  async list() {
+    return this.windows.map((w) => ({ ...w }));
+  }
+  async move(win: WinInfo, rect: Rect) {
+    dryRunLog.push({ action: "move", detail: { id: win.id, process: win.process, rect } });
+    return true;
+  }
+  async minimize(win: WinInfo) {
+    dryRunLog.push({ action: "minimize", detail: { id: win.id, process: win.process } });
+    const w = this.windows.find((x) => x.id === win.id);
+    if (w) w.minimized = true;
+    return true;
+  }
+}
+let fakeWM: FakeWindowManager | null = null;
+
+function adapter(): WindowAdapter {
+  if (DRY_RUN) return (fakeWM ??= new FakeWindowManager());
+  if (process.platform === "win32") return windowsAdapter;
+  if (process.platform === "darwin") return macAdapter;
+  return linuxAdapter;
+}
+
+export function shutdownOs() {
+  winHelper.stop();
+}
+
 /* ============================== 開く ============================== */
 
 async function openItem(item: OpenItem): Promise<ActionResult> {
   const base = { action: "open" as const, label: item.label };
-  if (item.kind === "url") {
-    if (!item.url || !/^https?:\/\//i.test(item.url)) return { ...base, ok: false, message: "http(s) の URL だけ開けます" };
-    if (DRY_RUN) return log("open-url", item.url, base);
-    await shell.openExternal(item.url);
-    return { ...base, ok: true };
-  }
   if (!item.path) return { ...base, ok: false, message: "このPCでの場所が設定されていません" };
   if (!fs.existsSync(item.path)) return { ...base, ok: false, message: "ファイルが見つかりません（移動・削除された可能性があります）" };
-  if (DRY_RUN) return log("open-path", item.path, base);
+  if (DRY_RUN) {
+    dryRunLog.push({ action: "open-path", detail: item.path });
+    if (item.kind === "app") fakeWM!.add(item.process_name ?? path.basename(item.path, path.extname(item.path)), item.label);
+    return { ...base, ok: true, message: "（ドライラン：実行していません）" };
+  }
   // Linux の .desktop は gtk-launch で起動（なければ既定の方法）
   if (process.platform === "linux" && item.path.endsWith(".desktop")) {
     const ok = await new Promise<boolean>((resolve) => {
-      const child = spawn("gtk-launch", [path.basename(item.path!, ".desktop")], { detached: true, stdio: "ignore" });
+      const child = spawn("gtk-launch", [path.basename(item.path, ".desktop")], { detached: true, stdio: "ignore" });
       child.on("error", () => resolve(false));
       child.on("spawn", () => {
         child.unref();
@@ -227,338 +564,241 @@ async function openItem(item: OpenItem): Promise<ActionResult> {
   return error ? { ...base, ok: false, message: error } : { ...base, ok: true };
 }
 
-function log(action: string, detail: unknown, base: { action: ActionResult["action"]; label: string }): ActionResult {
-  dryRunLog.push({ action, detail });
-  return { ...base, ok: true, message: "（ドライラン：実行していません）" };
-}
-
 /* ============================== 既定のブラウザ ============================== */
 
-const run = (cmd: string, args: string[], input?: string) =>
+const run = (cmd: string, args: string[]) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
-    const child = execFile(cmd, args, { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
-      resolve({ code: !err ? 0 : typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code || 1) : 1, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })
+    execFile(cmd, args, { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) =>
+      resolve({
+        code: !err ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code || 1 : 1,
+        stdout: String(stdout ?? ""),
+        stderr: String(stderr ?? ""),
+      })
     );
-    if (input) child.stdin?.end(input);
   });
 
-let browserCache: string | null = null;
-async function defaultBrowserProcess(): Promise<string> {
+interface BrowserInfo {
+  /** ウィンドウを見分けるためのプロセス名 */
+  process: string;
+  /** 新しいウィンドウで開くための起動方法（分からなければ null → 既定の方法で開く） */
+  exe: string | null;
+  /** macOS のアプリ名 */
+  macApp?: string;
+  kind: "chromium" | "firefox" | "safari";
+}
+
+let browserCache: BrowserInfo | null = null;
+async function defaultBrowser(): Promise<BrowserInfo> {
   if (browserCache) return browserCache;
+  if (DRY_RUN) return (browserCache = { process: "chrome", exe: "chrome", kind: "chromium" });
   if (process.platform === "win32") {
     const r = await run("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "/v", "ProgId"]);
-    const progId = r.stdout.match(/ProgId\s+REG_SZ\s+(\S+)/)?.[1] ?? "";
-    const map: [RegExp, string][] = [
-      [/^ChromeHTML/i, "chrome"],
-      [/^MSEdgeHTM/i, "msedge"],
-      [/^FirefoxURL/i, "firefox"],
-      [/^BraveHTML/i, "brave"],
-      [/^Opera/i, "opera"],
-      [/^VivaldiHTM/i, "vivaldi"],
-    ];
-    browserCache = map.find(([re]) => re.test(progId))?.[1] ?? "msedge";
+    const progId = r.stdout.match(/ProgId\s+REG_SZ\s+(\S+)/)?.[1] ?? "MSEdgeHTM";
+    const cmd = await run("reg", ["query", `HKCR\\${progId}\\shell\\open\\command`, "/ve"]);
+    const exe = cmd.stdout.match(/"([^"]+\.exe)"/i)?.[1] ?? cmd.stdout.match(/REG_SZ\s+(\S+\.exe)/i)?.[1] ?? null;
+    const proc = exe ? path.basename(exe, path.extname(exe)) : /chrome/i.test(progId) ? "chrome" : /firefox/i.test(progId) ? "firefox" : "msedge";
+    browserCache = { process: proc, exe: exe && fs.existsSync(exe) ? exe : null, kind: /firefox/i.test(proc) ? "firefox" : "chromium" };
   } else if (process.platform === "darwin") {
-    const candidates = ["Google Chrome", "Safari", "Microsoft Edge", "Firefox", "Arc", "Brave Browser"];
-    for (const c of candidates) {
-      if ((await run("pgrep", ["-x", c])).code === 0) return (browserCache = c);
-    }
-    browserCache = "Safari";
+    const candidates: [string, BrowserInfo["kind"]][] = [
+      ["Google Chrome", "chromium"],
+      ["Microsoft Edge", "chromium"],
+      ["Brave Browser", "chromium"],
+      ["Arc", "chromium"],
+      ["Firefox", "firefox"],
+    ];
+    const found = candidates.find(([name]) => fs.existsSync(`/Applications/${name}.app`));
+    browserCache = found ? { process: found[0], exe: "open", macApp: found[0], kind: found[1] } : { process: "Safari", exe: null, macApp: "Safari", kind: "safari" };
   } else {
     const r = await run("xdg-settings", ["get", "default-web-browser"]);
-    const desktop = r.stdout.trim().replace(/\.desktop$/, "");
-    browserCache = /chrom/i.test(desktop) ? "chrome" : /firefox/i.test(desktop) ? "firefox" : desktop || "firefox";
+    const desktop = r.stdout.trim();
+    let bin: string | null = null;
+    for (const dir of ["/usr/share/applications", path.join(app.getPath("home"), ".local/share/applications")]) {
+      try {
+        const text = fs.readFileSync(path.join(dir, desktop), "utf8");
+        bin = text.match(/^Exec=(\S+)/m)?.[1] ?? null;
+        if (bin) break;
+      } catch {
+        /* 次の場所へ */
+      }
+    }
+    const proc = bin ? path.basename(bin) : "firefox";
+    browserCache = { process: proc, exe: bin, kind: /firefox/i.test(proc) ? "firefox" : "chromium" };
   }
   return browserCache;
 }
 
-/* ============================== ウィンドウ操作（OSごと） ============================== */
-
-interface WindowOp {
-  action: "move" | "minimize" | "list";
-  process: string;
-  x?: number;
-  y?: number;
-  w?: number;
-  h?: number;
-}
-interface WindowOpResult {
-  process: string;
-  action: string;
-  ok: boolean;
-  message?: string;
-  titles?: string[];
-}
-
-/** Windows：user32.dll を PowerShell から呼ぶ（-EncodedCommand で日本語も安全に渡す） */
-const WIN_SCRIPT = String.raw`
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$req = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__REQ__')) | ConvertFrom-Json
-Add-Type -TypeDefinition @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class BdWin {
-  public delegate bool EnumProc(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-  public static List<IntPtr> Find(uint[] pids) {
-    var set = new HashSet<uint>(pids);
-    var list = new List<IntPtr>();
-    EnumWindows((h, l) => {
-      uint pid;
-      GetWindowThreadProcessId(h, out pid);
-      if (set.Contains(pid) && IsWindowVisible(h) && GetWindowTextLength(h) > 0 && GetWindow(h, 4) == IntPtr.Zero) list.Add(h);
-      return true;
-    }, IntPtr.Zero);
-    return list;
-  }
-  public static string Title(IntPtr h) { var sb = new StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString(); }
-}
-"@
-function Find-Windows([string]$name) {
-  $procs = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
-  if ($procs.Count -eq 0) { return ,@() }
-  $pids = [uint32[]]@($procs | ForEach-Object { [uint32]$_.Id })
-  return ,@([BdWin]::Find($pids))
-}
-$results = New-Object System.Collections.ArrayList
-foreach ($op in $req.ops) {
-  $wins = Find-Windows $op.process
-  # 起動直後はウィンドウがまだないので、整列は少し待つ
-  if ($op.action -eq 'move') {
-    $deadline = (Get-Date).AddMilliseconds([int]$req.wait_ms)
-    while ($wins.Count -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 400; $wins = Find-Windows $op.process }
-  }
-  if ($wins.Count -eq 0) { [void]$results.Add(@{ process = $op.process; action = $op.action; ok = $false; message = 'window-not-found' }); continue }
-  if ($op.action -eq 'minimize') {
-    foreach ($w in $wins) { [void][BdWin]::ShowWindow($w, 7) }   # SW_SHOWMINNOACTIVE（閉じない・最小化だけ）
-    [void]$results.Add(@{ process = $op.process; action = 'minimize'; ok = $true })
-  } elseif ($op.action -eq 'move') {
-    $w = $wins[0]
-    [void][BdWin]::ShowWindow($w, 9)                               # SW_RESTORE（最大化を解除）
-    [void][BdWin]::SetWindowPos($w, [IntPtr]::Zero, [int]$op.x, [int]$op.y, [int]$op.w, [int]$op.h, 0x0044)
-    [void]$results.Add(@{ process = $op.process; action = 'move'; ok = $true })
-  } else {
-    $titles = @($wins | ForEach-Object { [BdWin]::Title($_) })
-    [void]$results.Add(@{ process = $op.process; action = 'list'; ok = $true; titles = $titles })
-  }
-}
-ConvertTo-Json -InputObject @($results) -Compress -Depth 5
-`;
-
-async function windowOpsWin32(ops: WindowOp[], waitMs: number): Promise<WindowOpResult[]> {
-  const req = Buffer.from(JSON.stringify({ ops, wait_ms: waitMs }), "utf8").toString("base64");
-  const script = WIN_SCRIPT.replace("__REQ__", req);
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  const r = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]);
-  try {
-    const parsed = JSON.parse(r.stdout.trim() || "[]");
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
-    return ops.map((o) => ({ process: o.process, action: o.action, ok: false, message: (r.stderr || r.stdout || "PowerShell の実行に失敗しました").slice(0, 200) }));
-  }
-}
-
-/** macOS：System Events（アクセシビリティの許可が必要） */
-async function windowOpsDarwin(ops: WindowOp[], waitMs: number): Promise<WindowOpResult[]> {
-  const results: WindowOpResult[] = [];
-  const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  for (const op of ops) {
-    const proc = q(op.process);
-    let script = "";
-    if (op.action === "move") {
-      script = `tell application "System Events"
-  set t to (current date) + ${Math.ceil(waitMs / 1000)}
-  repeat until (exists process ${proc}) and ((count of windows of process ${proc}) > 0)
-    if (current date) > t then return "window-not-found"
-    delay 0.4
-  end repeat
-  tell process ${proc}
-    set value of attribute "AXMinimized" of window 1 to false
-    set position of window 1 to {${op.x}, ${op.y}}
-    set size of window 1 to {${op.w}, ${op.h}}
-  end tell
-end tell
-return "ok"`;
-    } else if (op.action === "minimize") {
-      script = `tell application "System Events"
-  if not (exists process ${proc}) then return "window-not-found"
-  tell process ${proc} to set value of attribute "AXMinimized" of every window to true
-end tell
-return "ok"`;
-    } else {
-      script = `tell application "System Events"
-  if not (exists process ${proc}) then return ""
-  return name of every window of process ${proc}
-end tell`;
-    }
-    const r = await run("osascript", ["-e", script]);
-    const out = r.stdout.trim();
-    if (r.code !== 0) {
-      const denied = /-1719|-25211|not allowed assistive|補助アクセス/i.test(r.stderr);
-      results.push({ process: op.process, action: op.action, ok: false, message: denied ? "accessibility-denied" : r.stderr.trim().slice(0, 200) });
-    } else if (out === "window-not-found") {
-      results.push({ process: op.process, action: op.action, ok: false, message: "window-not-found" });
-    } else {
-      results.push({ process: op.process, action: op.action, ok: true, titles: op.action === "list" ? out.split(", ").filter(Boolean) : undefined });
-    }
-  }
-  return results;
-}
-
-/** Linux：wmctrl（WM_CLASS またはプロセス名で照合） */
-async function windowOpsLinux(ops: WindowOp[], waitMs: number): Promise<WindowOpResult[]> {
-  const list = async () => {
-    const r = await run("wmctrl", ["-lpx"]);
-    if (r.code !== 0) return null;
-    return r.stdout
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const [id, , pid, wmClass, , ...title] = line.split(/\s+/);
-        let comm = "";
-        try {
-          comm = fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-        } catch {
-          /* 別ユーザーのプロセスなど */
-        }
-        return { id, wmClass: wmClass.toLowerCase(), comm: comm.toLowerCase(), title: title.join(" ") };
-      });
-  };
-  const match = (w: { wmClass: string; comm: string }, p: string) => {
-    const k = p.toLowerCase();
-    return w.comm === k || w.wmClass.split(".").includes(k);
-  };
-  let windows = await list();
-  if (!windows) return ops.map((o) => ({ process: o.process, action: o.action, ok: false, message: "wmctrl-not-installed" }));
-  const results: WindowOpResult[] = [];
-  for (const op of ops) {
-    let found = windows.filter((w) => match(w, op.process));
-    if (op.action === "move") {
-      const deadline = Date.now() + waitMs;
-      while (found.length === 0 && Date.now() < deadline) {
-        await sleep(400);
-        windows = (await list()) ?? [];
-        found = windows.filter((w) => match(w, op.process));
-      }
-    }
-    if (found.length === 0) {
-      results.push({ process: op.process, action: op.action, ok: false, message: "window-not-found" });
+/** ページを開く。windows：1ページ＝新しいウィンドウ / tabs：新しいウィンドウ1つにタブでまとめる。開いたウィンドウを返す */
+async function openUrls(urls: string[], mode: "windows" | "tabs", browser: BrowserInfo, wm: WindowAdapter): Promise<WinInfo[]> {
+  const safe = urls.filter((u) => /^https?:\/\//i.test(u));
+  if (safe.length === 0) return [];
+  const groups = mode === "tabs" ? [safe] : safe.map((u) => [u]);
+  const opened: WinInfo[] = [];
+  for (const group of groups) {
+    const before = new Set((await wm.list()).filter((w) => sameProc(w.process, browser.process)).map((w) => w.id));
+    if (DRY_RUN) {
+      dryRunLog.push({ action: "open-urls", detail: { mode, urls: group } });
+      opened.push(fakeWM!.add(browser.process, group[0]));
       continue;
     }
-    if (op.action === "move") {
-      await run("wmctrl", ["-i", "-r", found[0].id, "-b", "remove,maximized_vert,maximized_horz"]);
-      await run("wmctrl", ["-i", "-r", found[0].id, "-e", `0,${op.x},${op.y},${op.w},${op.h}`]);
-    } else if (op.action === "minimize") {
-      for (const w of found) {
-        const r = await run("xdotool", ["windowminimize", w.id]);
-        if (r.code !== 0) await run("wmctrl", ["-i", "-r", w.id, "-b", "add,hidden"]);
-      }
+    await launchBrowser(group, browser);
+    // 新しく出てきたブラウザのウィンドウを待つ
+    const deadline = Date.now() + 8000;
+    let found: WinInfo | undefined;
+    while (!found && Date.now() < deadline) {
+      await sleep(400);
+      found = (await wm.list()).find((w) => sameProc(w.process, browser.process) && !before.has(w.id) && !opened.some((o) => o.id === w.id));
     }
-    results.push({ process: op.process, action: op.action, ok: true, titles: op.action === "list" ? found.map((w) => w.title) : undefined });
+    if (found) opened.push(found);
   }
-  return results;
+  return opened;
 }
 
-async function windowOps(ops: WindowOp[], waitMs = 0): Promise<WindowOpResult[]> {
-  if (ops.length === 0) return [];
-  if (DRY_RUN) {
-    dryRunLog.push({ action: "window-ops", detail: ops });
-    return ops.map((o) => ({ process: o.process, action: o.action, ok: true, message: "（ドライラン：実行していません）" }));
+async function launchBrowser(urls: string[], browser: BrowserInfo) {
+  const flag = browser.kind === "firefox" ? "-new-window" : "--new-window";
+  if (process.platform === "darwin") {
+    if (browser.kind === "safari") {
+      const [first, ...rest] = urls;
+      const tabs = rest.map((u) => `tell window 1 to set current tab to (make new tab with properties {URL:${q(u)}})`).join("\n");
+      await run("osascript", ["-e", `tell application "Safari"\nactivate\nmake new document with properties {URL:${q(first)}}\n${tabs}\nend tell`]);
+    } else {
+      await run("open", ["-na", browser.macApp!, "--args", flag, ...urls]);
+    }
+    return;
   }
-  if (process.platform === "win32") return windowOpsWin32(ops, waitMs);
-  if (process.platform === "darwin") return windowOpsDarwin(ops, waitMs);
-  return windowOpsLinux(ops, waitMs);
+  if (browser.exe) {
+    const child = spawn(browser.exe, [flag, ...urls], { detached: true, stdio: "ignore", windowsHide: false });
+    child.on("error", () => urls.forEach((u) => shell.openExternal(u)));
+    child.unref();
+    return;
+  }
+  for (const u of urls) await shell.openExternal(u);
 }
 
 const MESSAGES: Record<string, string> = {
-  "window-not-found": "ウィンドウが見つかりませんでした（起動に時間がかかっているか、プロセス名が違う可能性があります）",
-  "accessibility-denied": "macOS の「システム設定 → プライバシーとセキュリティ → アクセシビリティ」で Breakdown を許可してください",
+  "window-not-found": "ウィンドウが見つかりませんでした（起動に時間がかかっているか、登録したアプリと実際のプロセス名が違う可能性があります）",
+  "accessibility-denied": "macOS の「システム設定 → プライバシーとセキュリティ → アクセシビリティ」で Breakdown（開発中はターミナル）を許可してください",
   "wmctrl-not-installed": "ウィンドウの整列には wmctrl が必要です（sudo apt install wmctrl）",
 };
-const explain = (m?: string) => (m ? (MESSAGES[m] ?? m) : undefined);
+const explain = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e ?? "");
+  return MESSAGES[m] ?? m;
+};
 
-/* ============================== レイアウト計算 ============================== */
-
-type Rect = { x: number; y: number; width: number; height: number };
-
-/** 画面（作業領域）をレイアウトに合わせて分割 */
-export function layoutRects(area: Rect, layout: ApplyRequest["layout"], count: number): Rect[] {
-  if (layout === "none" || count === 0) return [];
-  if (layout === "focus" || count === 1) return [area];
-  const half = Math.floor(area.width / 2);
-  const rects: Rect[] = [{ x: area.x, y: area.y, width: half, height: area.height }];
-  const rest = Math.min(count - 1, 3); // 右側は最大3つまで縦に分割
-  const h = Math.floor(area.height / rest);
-  for (let i = 0; i < rest; i++) rects.push({ x: area.x + half, y: area.y + i * h, width: area.width - half, height: i === rest - 1 ? area.height - h * i : h });
-  return rects;
-}
-
-/** Windows はウィンドウ座標が物理ピクセルなので、拡大率を反映する */
-function toNative(r: Rect): Rect {
-  return process.platform === "win32" ? screen.dipToScreenRect(null, r) : r;
+/**
+ * 指定プロセスのウィンドウを探す
+ * justOpened：今開いたアプリなら、新しく出てくるウィンドウを待つ（出てこなければ既存のウィンドウ）
+ */
+async function waitWindow(wm: WindowAdapter, processName: string, before: Set<string>, used: Set<string>, justOpened: boolean) {
+  const deadline = Date.now() + (justOpened ? 10000 : 1200);
+  for (;;) {
+    const wins = (await wm.list()).filter((w) => sameProc(w.process, processName) && !used.has(w.id));
+    const fresh = wins.find((w) => !before.has(w.id));
+    if (fresh) return fresh;
+    if (!justOpened && wins[0]) return wins[0];
+    if (Date.now() > deadline) return wins[0];
+    await sleep(400);
+  }
 }
 
 /* ============================== 承認後の実行 ============================== */
 
 export async function applyEnvironment(req: ApplyRequest): Promise<ActionResult[]> {
   const results: ActionResult[] = [];
-  const browser = await defaultBrowserProcess();
-  const own = path.basename(process.execPath, path.extname(process.execPath)).toLowerCase();
-  const procOf = (x: { process_name?: string | null; browser?: boolean }) => (x.browser ? browser : x.process_name ?? null);
+  const wm = adapter();
+  let before: WinInfo[];
+  try {
+    before = await wm.list();
+  } catch (e) {
+    return [{ action: "arrange", label: "ウィンドウ操作", ok: false, message: explain(e) }];
+  }
+  const browser = await defaultBrowser();
+  const procOf = (x: { process_name?: string | null; browser?: boolean }) => (x.browser ? browser.process : x.process_name ?? null);
+  const keep = req.arrange.map(procOf).filter((p): p is string => !!p);
+  const isKept = (p: string) => keep.some((k) => sameProc(k, p));
 
-  // 1) 不要になったウィンドウを最小化（閉じない）。Breakdown 自身と、これから使うものは除外
-  const keep = new Set(req.arrange.map(procOf).filter(Boolean).map((p) => p!.toLowerCase()));
-  const minimizeTargets = req.minimize
-    .map((m) => ({ label: m.label, process: procOf(m) }))
-    .filter((m): m is { label: string; process: string } => !!m.process && !keep.has(m.process.toLowerCase()) && m.process.toLowerCase() !== own);
-  const minResults = await windowOps(minimizeTargets.map((m) => ({ action: "minimize", process: m.process })));
-  minimizeTargets.forEach((m, i) =>
-    results.push({ action: "minimize", label: m.label, ok: minResults[i]?.ok ?? false, message: explain(minResults[i]?.message) })
-  );
+  // 1) 最小化（閉じない）：前の工程だけで使ったもの＋承認された計画外のウィンドウ。これから使うものは除く
+  const minimizeProcs = req.minimize.map((m) => ({ label: m.browser ? "ブラウザ" : m.label, process: procOf(m) })).filter((m) => m.process && !isKept(m.process));
+  for (const m of minimizeProcs) {
+    const wins = before.filter((w) => sameProc(w.process, m.process) && !w.minimized);
+    let ok = true;
+    for (const w of wins) ok = (await wm.minimize(w)) && ok;
+    results.push({ action: "minimize", label: m.label, ok: wins.length === 0 || ok, message: wins.length === 0 ? "開いていませんでした" : undefined });
+  }
+  const approved = new Set(req.minimize_window_ids);
+  for (const w of before.filter((x) => approved.has(x.id) && !x.minimized && !isKept(x.process))) {
+    results.push({ action: "minimize", label: `${w.process}：${w.title}`.slice(0, 60), ok: await wm.minimize(w) });
+  }
 
-  // 2) 開く（ツールはパス、URL は既定のブラウザ）
+  // 2) 登録ツールを開く
   for (const item of req.open) results.push(await openItem(item));
 
-  // 3) 整列（起動を待ちながら）
+  // 3) ページを開く（新しいウィンドウで）
+  const beforeIds = new Set(before.map((w) => w.id));
+  let browserWins: WinInfo[] = [];
+  if (req.urls.length) {
+    browserWins = await openUrls(req.urls.map((u) => u.url), req.browser_mode, browser, wm);
+    const label = req.browser_mode === "tabs" ? `ブラウザ（タブ${req.urls.length}つ）` : `ブラウザ（${req.urls.length}ウィンドウ）`;
+    results.push({ action: "open", label, ok: true, message: browserWins.length === 0 ? "新しいウィンドウを確認できませんでした（既存のウィンドウにタブとして開いた可能性があります）" : undefined });
+  }
+
+  // 4) 並べる：アプリ（順番どおり）→ ブラウザのウィンドウ
   if (req.layout !== "none") {
-    const seen = new Set<string>();
-    const targets = req.arrange
-      .map((a) => ({ label: a.browser ? "ブラウザ" : a.label, process: procOf(a) }))
-      .filter((t): t is { label: string; process: string } => {
-        if (!t.process || seen.has(t.process.toLowerCase())) return false;
-        seen.add(t.process.toLowerCase());
-        return true;
-      });
-    const area = screen.getPrimaryDisplay().workArea;
-    const rects = layoutRects(area, req.layout, targets.length);
-    const ops: WindowOp[] = targets.slice(0, rects.length).map((t, i) => {
-      const r = toNative(rects[i]);
-      return { action: "move", process: t.process, x: r.x, y: r.y, w: r.width, h: r.height };
-    });
-    const moveResults = await windowOps(ops, req.open.length ? 10000 : 1500);
-    ops.forEach((_, i) => results.push({ action: "arrange", label: targets[i].label, ok: moveResults[i]?.ok ?? false, message: explain(moveResults[i]?.message) }));
+    const used = new Set<string>();
+    const targets: { label: string; win: WinInfo | undefined }[] = [];
+    for (const a of req.arrange) {
+      if (a.browser) {
+        if (browserWins.length) browserWins.forEach((w, i) => targets.push({ label: browserWins.length > 1 ? `ブラウザ ${i + 1}` : "ブラウザ", win: w }));
+        else targets.push({ label: "ブラウザ", win: await waitWindow(wm, browser.process, beforeIds, used, false) });
+        browserWins.forEach((w) => used.add(w.id));
+        continue;
+      }
+      if (!a.process_name) continue;
+      const justOpened = req.open.some((o) => sameProc(o.process_name, a.process_name));
+      const win = await waitWindow(wm, a.process_name, beforeIds, used, justOpened);
+      if (win) used.add(win.id);
+      targets.push({ label: a.label, win });
+    }
+    const rects = layoutRects(screen.getPrimaryDisplay().workArea, req.layout, targets.length);
+    for (let i = 0; i < rects.length; i++) {
+      const t = targets[i];
+      if (!t.win) {
+        results.push({ action: "arrange", label: t.label, ok: false, message: MESSAGES["window-not-found"] });
+        continue;
+      }
+      results.push({ action: "arrange", label: t.label, ok: await wm.move(t.win, rects[i]) });
+    }
   }
   return results;
 }
 
+/** 計画にないウィンドウの候補（事前確認で一覧表示し、承認されたものだけ最小化する） */
+export async function listWindows(): Promise<{ browser: string; windows: WinInfo[]; error?: string }> {
+  const browser = (await defaultBrowser()).process;
+  try {
+    const wins = (await adapter().list()).filter((w) => !w.minimized);
+    return { browser, windows: wins.slice(0, 40) };
+  } catch (e) {
+    return { browser, windows: [], error: explain(e) };
+  }
+}
+
 /** 診断：登録ツールのウィンドウが見つかるか（ツール画面の「テスト」） */
 export async function diagnose(items: { label: string; process_name?: string | null; browser?: boolean }[]) {
-  const browser = await defaultBrowserProcess();
-  const targets = items.map((i) => ({ label: i.label, process: i.browser ? browser : i.process_name ?? "" })).filter((t) => t.process);
-  const res = await windowOps(targets.map((t) => ({ action: "list", process: t.process })));
+  const browser = (await defaultBrowser()).process;
+  let wins: WinInfo[] = [];
+  let error: string | undefined;
+  try {
+    wins = await adapter().list();
+  } catch (e) {
+    error = explain(e);
+  }
   return {
     platform: process.platform,
     browser,
-    items: targets.map((t, i) => ({ label: t.label, process: t.process, ok: res[i]?.ok ?? false, titles: res[i]?.titles ?? [], message: explain(res[i]?.message) })),
+    items: items.map((i) => {
+      const proc = i.browser ? browser : i.process_name ?? "";
+      const found = wins.filter((w) => sameProc(w.process, proc));
+      return { label: i.label, process: proc, ok: found.length > 0, titles: found.map((w) => w.title), message: error ?? (found.length ? undefined : "起動していません（または名前が違います）") };
+    }),
   };
 }

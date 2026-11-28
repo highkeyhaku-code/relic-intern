@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("desktop", {
   env: {
     apply: (req: unknown) => ipcRenderer.invoke("env:apply", req),
     diagnose: (items: unknown) => ipcRenderer.invoke("env:diagnose", items),
+    listWindows: () => ipcRenderer.invoke("env:list-windows"),
     dryRunLog: () => ipcRenderer.invoke("env:dry-run-log"),
   },
 });

@@ -70,6 +70,9 @@ export function applyOperations(steps: Step[], ops: PlanOperation[], opts: { pro
       case "remove":
         list = list.filter((s) => s.id !== op.step_id);
         break;
+      case "environment":
+        list = list.map((s) => (s.id === op.step_id ? { ...s, environment: { ...emptyEnvironment(), ...op.environment } } : s));
+        break;
       case "move": {
         const s = list.find((x) => x.id === op.step_id);
         if (!s) break;
@@ -95,7 +98,7 @@ function resolveAfter(afterId: string | null, ops: PlanOperation[], opts: { idFo
 /** 下書きプレビュー：削除予定の工程も残したまま、変更箇所に印を付ける */
 export function previewOperations(steps: Step[], ops: PlanOperation[], projectId: string): PreviewStep[] {
   const removed = new Set(ops.filter((o) => o.type === "remove").map((o) => (o as { step_id: string }).step_id));
-  const updated = new Set(ops.filter((o) => o.type === "update").map((o) => (o as { step_id: string }).step_id));
+  const updated = new Set(ops.filter((o) => o.type === "update" || o.type === "environment").map((o) => (o as { step_id: string }).step_id));
   const moved = new Set(ops.filter((o) => o.type === "move").map((o) => (o as { step_id: string }).step_id));
   const original = new Map(steps.map((s) => [s.id, s]));
   const applied = applyOperations(
@@ -120,7 +123,17 @@ export function previewOperations(steps: Step[], ops: PlanOperation[], projectId
 }
 
 /** 変更内容を人が読める短い文にする（チャットのカード表示用） */
-export function describeOperations(steps: Step[], ops: PlanOperation[]): { kind: StepChange; text: string }[] {
+/** 作業環境の変更内容を短い文に（ツール名は呼び出し側から渡す） */
+export function describeEnvironment(env: PlanOperation & { type: "environment" }, toolName: (id: string) => string): string {
+  const e = env.environment;
+  const items = [...e.app_ids.map(toolName), ...e.open_urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } })];
+  if (items.length === 0) return "何も開かない";
+  const layout = e.window_layout === "split" ? "左右に並べる" : e.window_layout === "focus" ? "大きく表示" : "開くだけ";
+  const browser = e.browser_mode === "tabs" ? "・ページはタブでまとめる" : e.browser_mode === "windows" ? "・ページは別ウィンドウ" : "";
+  return `${items.join("・")}を開いて${layout}${browser}${e.hide_others ? "・他のウィンドウは最小化" : ""}`;
+}
+
+export function describeOperations(steps: Step[], ops: PlanOperation[], toolName: (id: string) => string = () => "ツール"): { kind: StepChange; text: string }[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
   const addTitles = new Map(ops.filter((o) => o.type === "add").map((o) => [(o as { temp_id: string }).temp_id, (o as { step: GeneratedStep }).step.title]));
   // 同じ変更案で名前が変わる工程は、変更後の名前で呼ぶ
@@ -147,6 +160,8 @@ export function describeOperations(steps: Step[], ops: PlanOperation[]): { kind:
         const after = name(op.after_step_id);
         return { kind: "moved", text: `「${name(op.step_id)}」を${after ? `「${after}」の後へ` : "先頭へ"}移動` };
       }
+      case "environment":
+        return { kind: "modified", text: `「${name(op.step_id)}」の作業環境：${describeEnvironment(op, toolName)}` };
     }
   });
 }

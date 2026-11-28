@@ -30,6 +30,10 @@ export interface StepEnvironment {
   file_paths: string[];
   /** ウィンドウ整列のレイアウト（split：左右に並べる / focus：1つを大きく / none：開くだけ） */
   window_layout: "none" | "split" | "focus" | null;
+  /** ブラウザのページの開き方（windows：別ウィンドウで並べる / tabs：1つのウィンドウにタブでまとめる） */
+  browser_mode: "windows" | "tabs" | null;
+  /** 計画にないウィンドウも最小化する（閉じない） */
+  hide_others: boolean;
   /** 作業を許可するアプリ（画面切り替え検知 / フェーズ5） */
   allowed_app_ids: string[];
 }
@@ -89,6 +93,8 @@ export const emptyEnvironment = (): StepEnvironment => ({
   open_urls: [],
   file_paths: [],
   window_layout: null,
+  browser_mode: null,
+  hide_others: false,
   allowed_app_ids: [],
 });
 
@@ -102,7 +108,9 @@ export type PlanOperation =
   | { type: "add"; temp_id: string; /** null = 先頭に追加 */ after_step_id: string | null; step: GeneratedStep }
   | { type: "update"; step_id: string; patch: Partial<GeneratedStep> }
   | { type: "remove"; step_id: string }
-  | { type: "move"; step_id: string; after_step_id: string | null };
+  | { type: "move"; step_id: string; after_step_id: string | null }
+  /** フェーズ4：工程の作業環境（開くツール・ページ・並べ方）を変更 */
+  | { type: "environment"; step_id: string; environment: StepEnvironment };
 
 /** pending: 下書き表示中 / applied: 反映済み / discarded: 破棄 / superseded: 新しい案に置き換え / reverted: 反映を取り消し */
 export type ProposalStatus = "pending" | "applied" | "discarded" | "superseded" | "reverted";
@@ -157,3 +165,4 @@ export interface ToolBinding {
 }
 
 export type WindowLayout = "none" | "split" | "focus";
+export type BrowserMode = "windows" | "tabs";

@@ -1,6 +1,6 @@
-import { Columns2, Maximize, Settings2 } from "lucide-react";
+import { AppWindow, Columns2, EyeOff, Maximize, PanelsTopLeft, Settings2 } from "lucide-react";
 import { ToolIcon } from "@/components/tools/ToolIcon";
-import { hasEnvironment, hostOf } from "@/lib/environment";
+import { browserModeOf, hasEnvironment, hostOf } from "@/lib/environment";
 import { cn } from "@/lib/utils";
 import type { StepEnvironment, Tool } from "@/types/domain";
 
@@ -24,6 +24,17 @@ export function EnvironmentChips({ env, tools, onEdit, className }: { env: StepE
         <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground">
           {env.window_layout === "split" ? <Columns2 className="h-3 w-3" /> : <Maximize className="h-3 w-3" />}
           {env.window_layout === "split" ? "左右に並べる" : "大きく表示"}
+        </span>
+      )}
+      {items.filter((i) => i.kind === "url" || i.kind === "site").length >= 2 && (
+        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground">
+          {browserModeOf(env) === "windows" ? <PanelsTopLeft className="h-3 w-3" /> : <AppWindow className="h-3 w-3" />}
+          {browserModeOf(env) === "windows" ? "ページは別ウィンドウ" : "ページはタブ"}
+        </span>
+      )}
+      {items.length > 0 && env.hide_others && (
+        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground">
+          <EyeOff className="h-3 w-3" /> 他は最小化
         </span>
       )}
       {onEdit && (

@@ -3,7 +3,8 @@
  * ユーザーの日本語の指示をキーワードで解釈し、PlanOperation（変更案）を返す。
  * 本番では LLM に工程一覧（ID付き）と指示を渡し、同じ ChatResult 形式で返させる。
  */
-import type { GeneratedStep, PlanOperation, Step, WorkType } from "@/types/domain";
+import { emptyEnvironment, type GeneratedStep, type PlanOperation, type Step, type StepEnvironment, type WorkType } from "@/types/domain";
+import { describeEnvironment } from "@/lib/plan-ops";
 import type { ChatRequest, ChatResult } from "./types";
 
 const KANJI: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
@@ -96,8 +97,62 @@ function splitStep(s: Step): { ops: PlanOperation[]; titles: string[] } {
 
 const DRAFT_NOTE = "\n\n変更は下書きとして表示しています。よければ「反映する」を押してください。";
 
+/* ---------- フェーズ4：作業環境の変更（開くツール・ページ・並べ方・計画外ウィンドウ） ---------- */
+const ENV_WORDS = /(作業環境|タブ|別(の)?ウィンドウ|ウィンドウ|並べ|左右|横に|大きく表示|全画面|最小化|隠して|開いて|開く|開かない|閉じ)/;
+
+function handleEnvironment(ctx: Ctx): ChatResult | null {
+  const { steps, text, current, req } = ctx;
+  const tools = req.tools ?? [];
+  const mentioned = tools.filter((t) => text.toLowerCase().includes(t.name.toLowerCase()));
+  if (!ENV_WORDS.test(text) && mentioned.length === 0) return null;
+  // 「〜を追加して」「〜を削除して」が工程の話かツールの話か：ツール名が出ていなければ工程の操作として扱う
+  if (mentioned.length === 0 && !/(作業環境|タブ|ウィンドウ|並べ|左右|大きく表示|全画面|最小化|隠して)/.test(text)) return null;
+
+  const target = findRefs(ctx)[0] ?? (req.context === "focus" || /(今の工程|この工程)/.test(text) ? current : undefined);
+  if (!target) return { reply: "どの工程の作業環境を変えますか？「2番目は〜」のように番号で教えてください。", operations: [] };
+  const err = checkEditable(ctx, target);
+  if (err) return { reply: err, operations: [] };
+
+  const before: StepEnvironment = { ...emptyEnvironment(), ...target.environment };
+  const env: StepEnvironment = { ...before, app_ids: [...before.app_ids], open_urls: [...before.open_urls] };
+  const removing = /(外して|外す|いらない|不要|削除|消して|なくして|やめて|閉じ)/.test(text);
+  for (const t of mentioned) {
+    if (removing) env.app_ids = env.app_ids.filter((id) => id !== t.id);
+    else if (!env.app_ids.includes(t.id)) env.app_ids.push(t.id);
+  }
+  if (/(参考|リンク|ページ).*(開|表示)/.test(text) && !removing) {
+    for (const r of target.reference_urls) if (!env.open_urls.includes(r.url)) env.open_urls.push(r.url);
+  }
+  if (/(何も開かない|作業環境(を|は)?(なし|空|クリア|いらない))/.test(text)) {
+    env.app_ids = [];
+    env.open_urls = [];
+  }
+  if (/タブ/.test(text)) env.browser_mode = "tabs";
+  if (/(別(の)?ウィンドウ|ウィンドウ(ごと|を分け)|分けて)/.test(text)) env.browser_mode = "windows";
+  if (/(並べない|開くだけ)/.test(text)) env.window_layout = "none";
+  else if (/(左右|並べ|横に)/.test(text)) env.window_layout = "split";
+  else if (/(大きく|全画面|最大化|1つだけ)/.test(text)) env.window_layout = "focus";
+  if (/(他|ほか|それ以外|計画にない|関係ない).*(最小化|隠|しまって|片付)/.test(text)) env.hide_others = true;
+  if (/(最小化しない|隠さない|そのままにして)/.test(text)) env.hide_others = false;
+  const count = env.app_ids.length + env.open_urls.length;
+  if (count === 0) env.window_layout = null;
+  else if (!env.window_layout) env.window_layout = count >= 2 ? "split" : "focus";
+
+  if (JSON.stringify(env) === JSON.stringify(before)) {
+    return {
+      reply: `${label(steps, target)}の作業環境は今のままで変更点が見つかりませんでした。\n例：「VS Code と Figma を左右に並べて」「ページはタブでまとめて」「他のウィンドウは最小化して」`,
+      operations: [],
+    };
+  }
+  const op = { type: "environment" as const, step_id: target.id, environment: env };
+  const name = (id: string) => tools.find((t) => t.id === id)?.name ?? "ツール";
+  return { reply: `${label(steps, target)}の作業環境を「${describeEnvironment(op, name)}」に変更します。${DRAFT_NOTE}`, operations: [op] };
+}
+
 function handle(ctx: Ctx): ChatResult {
   const { steps, text, current, req } = ctx;
+  const envResult = handleEnvironment(ctx);
+  if (envResult) return envResult;
   const pending = steps.filter((s) => s.status !== "done");
 
   /* ---------- 作業中の相談 ---------- */

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
-import type { ChatContext, ChatMessage, ProjectWithSteps } from "@/types/domain";
+import type { ChatContext, ChatMessage, ProjectWithSteps, Tool } from "@/types/domain";
 import { notifyProjectChanged } from "@/lib/sync";
 
 /**
@@ -14,10 +14,13 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [tools, setTools] = useState<Tool[]>([]);
   const projectId = project?.id;
 
   useEffect(() => {
     if (projectId) repository.listMessages(projectId).then(setMessages);
+    // 作業環境の相談のため、登録済みツールも読んでおく
+    repository.listTools().then(setTools).catch(() => setTools([]));
   }, [projectId]);
 
   const reload = useCallback(async () => {
@@ -49,6 +52,7 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
           context,
           message: text.trim(),
           history: messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+          tools: tools.map(({ id, name, kind, url }) => ({ id, name, kind, url })),
         });
         await repository.addMessage({
           project_id: project.id,
@@ -67,7 +71,7 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
         setSending(false);
       }
     },
-    [project, sending, context, messages, reload]
+    [project, sending, context, messages, reload, tools]
   );
 
   const revert = useCallback(
@@ -127,7 +131,7 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
   /** 最後に反映した変更（「元に戻す」を出してよいもの） */
   const lastAppliedId = useMemo(() => [...messages].reverse().find((m) => m.proposal_status === "applied")?.id ?? null, [messages]);
 
-  return { messages, sending, busyId, pending, lastAppliedId, send, apply, discard, revert };
+  return { messages, sending, busyId, pending, lastAppliedId, send, apply, discard, revert, tools };
 }
 
 export type ChatController = ReturnType<typeof useChat>;

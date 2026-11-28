@@ -36,6 +36,9 @@ function fakeOutput(system: string) {
         { type: "move", target: "S4", after: null }, // 開始済みより前 → 除外
         { type: "move", target: "S4", after: "S2" }, // OK
         { type: "remove", target: "S9" }, // 存在しない → 除外
+        // 作業環境：登録外ツール（T9）・参考URLにない URL は除外
+        { type: "environment", target: "S3", tools: ["T1", "T9"], urls: ["https://ref.dev/", "https://invented.example.com"], layout: "split", browser_mode: "tabs", hide_others: true },
+        { type: "environment", target: "S1", tools: ["T1"], urls: [], layout: "focus", browser_mode: "tabs", hide_others: false }, // 完了済み → 除外
       ],
     };
   return {
@@ -147,21 +150,34 @@ describe("action: chat（計画の調整）", () => {
   const steps = [
     { id: "id-1", title: "書く", description: "", work_type: "offline", estimated_minutes: 10, status: "done" },
     { id: "id-2", title: "調べる", description: "", work_type: "pc", estimated_minutes: 30, status: "in_progress" },
-    { id: "id-3", title: "作る", description: "", work_type: "pc", estimated_minutes: 60, status: "pending" },
+    { id: "id-3", title: "作る", description: "", work_type: "pc", estimated_minutes: 60, status: "pending", reference_urls: [{ title: "参考", url: "https://ref.dev/" }], environment: { app_ids: [], open_urls: [], window_layout: null } },
     { id: "id-4", title: "公開する", description: "", work_type: "pc", estimated_minutes: 30, status: "pending" },
   ];
 
-  it("工程は S1… の参照IDで渡し、実IDは AI に送らない", async () => {
-    await call({ action: "chat", goal: "g", message: "2番目を細かく", context: "focus", steps, current_step_id: "id-2", history: [] });
+  const tools = [{ id: "tool-code", name: "VS Code", kind: "app", url: null }];
+
+  it("工程は S1…、ツールは T1… の参照IDで渡し、実IDは AI に送らない", async () => {
+    await call({ action: "chat", goal: "g", message: "2番目を細かく", context: "focus", steps, current_step_id: "id-2", history: [], tools });
     const content = seen.at(-1)!.body.messages[0].content as string;
     expect(content).toContain("S2 [in_progress] 調べる");
+    expect(content).toContain("T1 [app] VS Code");
+    expect(content).toContain("参考URL: https://ref.dev/");
     expect(content).not.toContain("id-2");
+    expect(content).not.toContain("tool-code");
+  });
+
+  it("作業環境の変更：登録外ツール・参考URLにない URL・完了済みの工程を除外する", async () => {
+    const r = await call({ action: "chat", goal: "g", message: "3番目は VS Code とタブで", context: "plan", steps, current_step_id: "id-2", history: [], tools });
+    const envOps = r.body.operations.filter((o: any) => o.type === "environment");
+    expect(envOps).toHaveLength(1);
+    expect(envOps[0].step_id).toBe("id-3");
+    expect(envOps[0].environment).toMatchObject({ app_ids: ["tool-code"], open_urls: ["https://ref.dev/"], window_layout: "split", browser_mode: "tabs", hide_others: true });
   });
 
   it("完了済みの変更・進行中の削除・開始済みより前・存在しない工程を除外する", async () => {
-    const r = await call({ action: "chat", goal: "g", message: "2番目を細かく", context: "plan", steps, current_step_id: "id-2", history: [] });
+    const r = await call({ action: "chat", goal: "g", message: "2番目を細かく", context: "plan", steps, current_step_id: "id-2", history: [], tools });
     const ops = r.body.operations;
-    expect(ops.map((o: any) => o.type)).toEqual(["update", "add", "add", "move"]);
+    expect(ops.map((o: any) => o.type)).toEqual(["update", "add", "add", "move", "environment"]);
     expect(ops[0]).toMatchObject({ step_id: "id-2", patch: { title: "調べる：準備", estimated_minutes: 10 } });
     expect(ops[2].after_step_id).toBe(ops[1].temp_id); // 同じ返答の新規工程の後ろに続けられる
     expect(r.body.reply).toContain("一部を除外");
