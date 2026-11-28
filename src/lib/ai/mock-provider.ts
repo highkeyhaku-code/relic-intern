@@ -1,0 +1,117 @@
+/**
+ * モックAI：キーワードからカテゴリを推定し、テンプレートで3〜8工程を作る。
+ * UI確認用。本物のLLMに差し替えても同じ BreakdownResult 形式を返せばよい。
+ */
+import type { GeneratedStep } from "@/types/domain";
+import type { AIProvider, BreakdownRequest, BreakdownResult } from "./types";
+
+type Tpl = Omit<GeneratedStep, "reference_urls"> & { urls?: [string, string][] };
+
+const g = (q: string) => `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+
+interface Category {
+  keywords: RegExp;
+  build: (goal: string) => Tpl[];
+}
+
+const CATEGORIES: Category[] = [
+  {
+    keywords: /(アプリ|開発|プログラ|web|サイト|ポートフォリオ|react|コード|実装|ツール)/i,
+    build: (goal) => [
+      { title: "作りたいものを3行で書き出す", description: "誰の・どんな困りごとを・どう解決するかを3行でメモする。完璧でなくてOK。", work_type: "offline", estimated_minutes: 15 },
+      { title: "似たサービスを3つ調べる", description: "既存サービスの画面と機能を眺めて、真似したい点・違いを出したい点をメモする。", work_type: "pc", estimated_minutes: 30, urls: [["類似サービスを検索", g(`${goal} 類似サービス`)], ["Product Hunt", "https://www.producthunt.com/"]] },
+      { title: "画面のラフを手書きする", description: "紙に主要な画面を2〜3枚描く。ボタンの位置くらいの粗さで十分。", work_type: "offline", estimated_minutes: 20 },
+      { title: "開発環境をセットアップする", description: "プロジェクトを作成し、ローカルで起動できる状態にする。", work_type: "pc", estimated_minutes: 30, urls: [["Vite 公式ガイド", "https://ja.vite.dev/guide/"], ["React 公式ドキュメント", "https://ja.react.dev/learn"]] },
+      { title: "一番大事な1画面を作る", description: "コア機能の画面だけを、見た目は気にせず動くところまで作る。", work_type: "pc", estimated_minutes: 90, urls: [["MDN Web Docs", "https://developer.mozilla.org/ja/"]] },
+      { title: "自分で触って気になる点を3つ直す", description: "実際に使ってみて、引っかかったところを優先度順に3つだけ直す。", work_type: "pc", estimated_minutes: 45 },
+      { title: "公開して誰か1人に見せる", description: "デプロイしてURLを友人やSNSで共有し、感想をもらう。", work_type: "pc", estimated_minutes: 30, urls: [["Netlify", "https://www.netlify.com/"], ["Vercel", "https://vercel.com/"]] },
+    ],
+  },
+  {
+    keywords: /(勉強|学習|資格|試験|英語|toeic|英検|検定|覚え|学ぶ|マスター)/i,
+    build: (goal) => [
+      { title: "試験日・ゴールの水準を決める", description: "いつまでに・どのレベルを目指すかを1行で決めて紙に書く。", work_type: "offline", estimated_minutes: 10 },
+      { title: "出題範囲と合格ラインを調べる", description: "公式サイトで範囲・形式・配点を確認する。", work_type: "pc", estimated_minutes: 20, urls: [["公式情報を検索", g(`${goal} 公式 出題範囲`)]] },
+      { title: "定番の教材を1冊だけ選ぶ", description: "レビューを比較して、メイン教材を1冊に絞る。迷ったら一番売れているもの。", work_type: "pc", estimated_minutes: 20, urls: [["おすすめ教材を検索", g(`${goal} おすすめ 参考書`)]] },
+      { title: "過去問・模試を1回分解いてみる", description: "今の実力を知るため、時間を測って1回分だけ解く。点数は気にしない。", work_type: "offline", estimated_minutes: 60 },
+      { title: "苦手分野を3つ書き出す", description: "解き直しながら、落とした問題の傾向を3つにまとめる。", work_type: "offline", estimated_minutes: 20 },
+      { title: "1週間分の学習スケジュールを作る", description: "1日の学習時間と内容をカレンダーに入れる。最初は少なめに。", work_type: "pc", estimated_minutes: 20, urls: [["Google カレンダー", "https://calendar.google.com/"]] },
+      { title: "初日の学習（25分）をやってみる", description: "苦手分野の1つ目から、タイマーで25分だけ取り組む。", work_type: "offline", estimated_minutes: 25 },
+    ],
+  },
+  {
+    keywords: /(ブログ|記事|執筆|書く|note|レポート|論文|原稿|小説|ライティング)/i,
+    build: (goal) => [
+      { title: "伝えたいことを1文にする", description: "読んだ人にどうなってほしいかを1文で書く。これが記事の軸になる。", work_type: "offline", estimated_minutes: 10 },
+      { title: "関連する記事・資料を集める", description: "参考になる記事を3〜5本開いて、使えそうな情報をメモする。", work_type: "pc", estimated_minutes: 30, urls: [["関連情報を検索", g(goal)], ["Google Scholar", "https://scholar.google.co.jp/"]] },
+      { title: "見出し（構成）を箇条書きする", description: "導入・本論（3つ程度）・まとめの見出しだけを先に決める。", work_type: "offline", estimated_minutes: 20 },
+      { title: "本文を一気に書き切る", description: "推敲は後回し。誤字も気にせず最後まで書き切る。", work_type: "pc", estimated_minutes: 60 },
+      { title: "声に出して読み、直す", description: "音読して引っかかった箇所を直す。一晩置けるならなお良し。", work_type: "pc", estimated_minutes: 30 },
+      { title: "公開・提出する", description: "タイトルと画像を整えて公開（提出）する。", work_type: "pc", estimated_minutes: 15, urls: [["note", "https://note.com/"]] },
+    ],
+  },
+  {
+    keywords: /(デザイン|動画|イラスト|絵|写真|撮影|編集|ロゴ|作曲|音楽|制作)/i,
+    build: (goal) => [
+      { title: "参考作品を10個集める", description: "好きな雰囲気の作品を集めて、ムードボードを作る。", work_type: "pc", estimated_minutes: 30, urls: [["Pinterest", "https://www.pinterest.jp/"], ["参考作品を検索", g(`${goal} 参考 作品`)]] },
+      { title: "コンセプトを3つのキーワードにする", description: "集めた参考から共通点を言葉にする（例：やわらかい・余白・青）。", work_type: "offline", estimated_minutes: 15 },
+      { title: "ラフを3案描く", description: "紙やメモに、時間をかけずに方向性の違う3案を描く。", work_type: "offline", estimated_minutes: 30 },
+      { title: "1案を選んで制作に入る", description: "ツールを開き、選んだ案の骨組みを作る。", work_type: "pc", estimated_minutes: 90, urls: [["Figma", "https://www.figma.com/"], ["Canva", "https://www.canva.com/ja_jp/"]] },
+      { title: "全体を見直して仕上げる", description: "時間を置いて見直し、気になる点を直して書き出す。", work_type: "pc", estimated_minutes: 45 },
+    ],
+  },
+  {
+    keywords: /(引っ越|引越|旅行|イベント|準備|計画|片付け|掃除|整理)/i,
+    build: (goal) => [
+      { title: "やることを紙に全部書き出す", description: "思いつくことを順不同でとにかく書き出す。", work_type: "offline", estimated_minutes: 15 },
+      { title: "期限と予算を決める", description: "いつまでに、いくらまでで終えるかを決める。", work_type: "offline", estimated_minutes: 10 },
+      { title: "必要な手続き・情報を調べる", description: "申し込みや予約が必要なものを調べて、締め切りをメモする。", work_type: "pc", estimated_minutes: 30, urls: [["やることリストを検索", g(`${goal} やること リスト`)]] },
+      { title: "予約・申し込みを済ませる", description: "締め切りが近いものから順に、予約や申し込みを完了する。", work_type: "pc", estimated_minutes: 30 },
+      { title: "当日までの準備を進める", description: "書き出したリストを上から順に片付ける。", work_type: "offline", estimated_minutes: 60 },
+    ],
+  },
+];
+
+const FALLBACK = (goal: string): Tpl[] => [
+  { title: "ゴールの状態を1文で書く", description: `「${goal}」が達成できたら、何がどうなっているかを1文で書く。`, work_type: "offline", estimated_minutes: 10 },
+  { title: "必要な情報をざっと調べる", description: "やり方や事例を検索し、参考になりそうなページを3つ見つける。", work_type: "pc", estimated_minutes: 30, urls: [["やり方を検索", g(`${goal} やり方`)], ["事例を検索", g(`${goal} 事例`)]] },
+  { title: "やることを小さく分けて書き出す", description: "調べた内容をもとに、30分以内で終わるサイズに分けて書き出す。", work_type: "offline", estimated_minutes: 20 },
+  { title: "最初の1つに25分だけ取り組む", description: "書き出したうち一番簡単なものから、タイマーで25分だけ着手する。", work_type: "pc", estimated_minutes: 25 },
+  { title: "振り返って次の一歩を決める", description: "やってみて分かったことをメモし、次にやることを1つ決める。", work_type: "offline", estimated_minutes: 10 },
+];
+
+/** 作り直しのたびに少し違う案にする */
+function vary(tpls: Tpl[], revision: number, hint?: string): Tpl[] {
+  let list = [...tpls];
+  const wantsDetail = hint && /(細か|詳し|丁寧|多く)/.test(hint);
+  const wantsShort = hint && /(少な|短|ざっくり|シンプル|簡単)/.test(hint);
+  if (wantsShort) list = list.filter((_, i) => i % 2 === 0 || i === list.length - 1);
+  else if (!wantsDetail && revision > 1) {
+    // 偶数回目は1工程減らす
+    if (revision % 2 === 0 && list.length > 4) list.splice(Math.floor(list.length / 2), 1);
+  }
+  if (wantsDetail && list.length < 8) {
+    list.splice(1, 0, { title: "使う道具・環境をそろえる", description: "作業に必要なアプリ・資料・道具を先に手元にそろえておく。", work_type: "pc", estimated_minutes: 15 });
+  }
+  return list.slice(0, 8);
+}
+
+function makeTitle(goal: string) {
+  const t = goal.replace(/[。．.!！?？\n]/g, " ").trim();
+  return t.length > 24 ? t.slice(0, 24) + "…" : t;
+}
+
+export const mockProvider: AIProvider = {
+  async generateBreakdown({ goal, hint, revision }: BreakdownRequest): Promise<BreakdownResult> {
+    await new Promise((r) => setTimeout(r, 1400 + Math.random() * 600));
+    const cat = CATEGORIES.find((c) => c.keywords.test(goal));
+    const tpls = vary(cat ? cat.build(goal) : FALLBACK(goal), revision, hint);
+    return {
+      title: makeTitle(goal),
+      steps: tpls.map(({ urls, ...rest }) => ({
+        ...rest,
+        reference_urls: (urls ?? []).map(([title, url]) => ({ title, url })),
+      })),
+    };
+  },
+};
