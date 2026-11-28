@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ai } from "@/lib/ai";
+import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
 import type { ChatContext, ChatMessage, ProjectWithSteps } from "@/types/domain";
 
@@ -60,8 +60,8 @@ export function useChat(project: ProjectWithSteps | null, onProjectChange: (p: P
           snapshot: null,
         });
         await reload();
-      } catch {
-        toast.error("AIの応答に失敗しました。もう一度お試しください。");
+      } catch (e) {
+        toast.error(e instanceof AIError ? e.message : "AIの応答に失敗しました。もう一度お試しください。");
       } finally {
         setSending(false);
       }

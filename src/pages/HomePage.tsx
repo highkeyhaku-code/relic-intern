@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { StepSkeleton } from "@/components/plan/StepCard";
 import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
-import { ai } from "@/lib/ai";
+import { AIError, ai } from "@/lib/ai";
 import { isCloud, repository } from "@/lib/repository";
 import { STATUS_LABEL } from "@/lib/format";
 import type { ProjectWithSteps } from "@/types/domain";
@@ -37,7 +37,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!generating) return;
-    const t = setInterval(() => setMsgIndex((i) => Math.min(i + 1, LOADING_MESSAGES.length - 1)), 500);
+    const t = setInterval(() => setMsgIndex((i) => Math.min(i + 1, LOADING_MESSAGES.length - 1)), 2500);
     return () => clearInterval(t);
   }, [generating]);
 
@@ -50,8 +50,8 @@ export default function HomePage() {
       const result = await ai.generateBreakdown({ goal: text, revision: 1 });
       const project = await repository.createDraftProject(text, result.title, result.steps);
       navigate(`/projects/${project.id}/plan`);
-    } catch {
-      toast.error("工程の生成に失敗しました。時間をおいてもう一度お試しください。");
+    } catch (e) {
+      toast.error(e instanceof AIError ? e.message : "工程の生成に失敗しました。時間をおいてもう一度お試しください。");
       setGenerating(false);
     }
   };
