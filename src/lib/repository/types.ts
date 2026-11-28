@@ -1,4 +1,4 @@
-import type { GeneratedStep, Project, ProjectWithSteps, Step } from "@/types/domain";
+import type { ChatMessage, GeneratedStep, Project, ProjectWithSteps, Step } from "@/types/domain";
 
 /**
  * 保存処理のインターフェース（企画書 4章「保存処理を1か所にまとめる」）
@@ -25,4 +25,14 @@ export interface ProjectRepository {
   undoLastComplete(projectId: string): Promise<ProjectWithSteps>;
   deleteProject(projectId: string): Promise<void>;
   updateStep(stepId: string, patch: Partial<Pick<Step, "resume_note">>): Promise<void>;
+
+  /* ---------- フェーズ1：AIとの対話 ---------- */
+  listMessages(projectId: string): Promise<ChatMessage[]>;
+  /** メッセージを追加。変更案付きなら、それまでの未反映の案は superseded にする */
+  addMessage(message: Omit<ChatMessage, "id" | "created_at">): Promise<ChatMessage>;
+  /** 変更案を工程に反映（反映前の工程を snapshot に保存） */
+  applyProposal(projectId: string, messageId: string): Promise<{ project: ProjectWithSteps; message: ChatMessage }>;
+  discardProposal(messageId: string): Promise<ChatMessage>;
+  /** 反映を取り消す（その後に工程が進んでいない場合のみ） */
+  revertProposal(projectId: string, messageId: string): Promise<{ project: ProjectWithSteps; message: ChatMessage }>;
 }

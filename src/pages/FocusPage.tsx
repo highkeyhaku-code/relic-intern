@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, Undo2, X } from "lucide-react";
+import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, MessageSquareText, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { WorkTypeBadge } from "@/components/plan/WorkTypeBadge";
 import { ReferenceLinks } from "@/components/plan/ReferenceLinks";
 import { PageLoader } from "@/components/layout/PageLoader";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { ChatPanel } from "@/components/chat/ChatPanel";
+import { useChat } from "@/hooks/useChat";
 import { useProject } from "@/hooks/useProject";
 import { repository } from "@/lib/repository";
 import { formatDuration, formatMinutes } from "@/lib/format";
@@ -19,7 +22,9 @@ import { cn } from "@/lib/utils";
 export default function FocusPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { project, loading, busy, run } = useProject(id);
+  const { project, setProject, loading, busy, run } = useProject(id);
+  const chat = useChat(project, setProject, "focus");
+  const [chatOpen, setChatOpen] = useState(false);
   const [celebrating, setCelebrating] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -156,21 +161,33 @@ export default function FocusPage() {
               {celebrating ? <Check className="!size-6 animate-in zoom-in" strokeWidth={3} /> : busy ? <Loader2 className="animate-spin" /> : <Check className="!size-5" strokeWidth={3} />}
               {celebrating ? "完了！" : next ? "完了して次へ" : "最後の工程を完了"}
             </Button>
-            <div className="mt-3 flex justify-between">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-1">
               <Button variant="ghost" size="sm" asChild>
                 <Link to={`/projects/${project.id}/plan`}>
-                  <ListOrdered /> 計画全体を見る
+                  <ListOrdered /> 計画全体
                 </Link>
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setChatOpen(true)} className="relative">
+                <MessageSquareText /> AIに相談
+                {chat.pending && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-background" aria-label="未反映の変更案あり" />}
               </Button>
               {doneCount > 0 && (
                 <Button variant="ghost" size="sm" onClick={() => run(() => repository.undoLastComplete(project.id))} disabled={busy}>
-                  <Undo2 /> 前の工程に戻す
+                  <Undo2 /> 前に戻す
                 </Button>
               )}
             </div>
           </div>
         </div>
       </main>
+
+      <Dialog open={chatOpen} onOpenChange={setChatOpen}>
+        <DialogContent className="flex h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom)] sm:h-[680px] sm:max-w-lg sm:p-0">
+          <DialogTitle className="sr-only">AIに相談</DialogTitle>
+          <DialogDescription className="sr-only">作業中の悩みを相談し、計画の修正案を受け取れます</DialogDescription>
+          <ChatPanel chat={chat} project={project} context="focus" className="min-h-0 flex-1" />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

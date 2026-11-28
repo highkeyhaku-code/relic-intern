@@ -1,12 +1,15 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Clock, Coffee, Loader2, Monitor, Play, RefreshCw, Sparkles, Undo2 } from "lucide-react";
+import { ArrowLeft, Check, Clock, Coffee, Loader2, MessageSquareText, Monitor, Play, RefreshCw, Sparkles, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { StepCard, StepSkeleton } from "@/components/plan/StepCard";
 import { PageLoader } from "@/components/layout/PageLoader";
+import { ChatPanel } from "@/components/chat/ChatPanel";
+import { useChat } from "@/hooks/useChat";
+import { previewOperations } from "@/lib/plan-ops";
 import { useProject } from "@/hooks/useProject";
 import { ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
@@ -18,10 +21,19 @@ const HINTS = ["もっと細かく", "もっとざっくり", "初心者向け�
 export default function PlanPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { project, loading, busy, run } = useProject(id);
+  const { project, setProject, loading, busy, run } = useProject(id);
+  const chat = useChat(project, setProject, "plan");
+  const [chatOpen, setChatOpen] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
   const [hint, setHint] = useState("");
   const [regenerating, setRegenerating] = useState(false);
+
+  // AIの変更案があれば、反映前の「下書きプレビュー」を表示
+  const displaySteps = useMemo(() => {
+    if (!project) return [];
+    return chat.pending?.operations ? previewOperations(project.steps, chat.pending.operations, project.id) : project.steps;
+  }, [project, chat.pending]);
+  const proposal = chat.pending;
 
   if (loading) return <PageLoader />;
   if (!project) return <Navigate to="/projects" replace />;
@@ -44,6 +56,8 @@ export default function PlanPage() {
 
   const regenerate = async () => {
     setRegenOpen(false);
+    // 作り直すと工程IDが変わるので、未反映の変更案は破棄しておく
+    if (chat.pending) await chat.discard(chat.pending.id);
     setRegenerating(true);
     try {
       const result = await ai.generateBreakdown({ goal: project.goal, hint: hint.trim() || undefined, revision: project.draft_revision + 1 });
@@ -64,7 +78,8 @@ export default function PlanPage() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pt-6 sm:px-6 sm:pt-10">
+    <div className="mx-auto max-w-2xl px-4 pt-6 sm:px-6 sm:pt-10 lg:grid lg:max-w-6xl lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-8">
+      <div className="min-w-0">
       <Link to="/" className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground hover:text-foreground">
         <ArrowLeft className="h-4 w-4" /> 戻る
       </Link>
@@ -122,13 +137,20 @@ export default function PlanPage() {
         </div>
       )}
 
+      {proposal && (
+        <div className="mt-5 flex animate-rise-in items-center gap-3 rounded-xl border-2 border-dashed border-primary/50 bg-accent/70 px-4 py-3">
+          <MessageSquareText className="h-5 w-5 shrink-0 text-primary" />
+          <p className="flex-1 text-sm font-semibold text-accent-foreground">AIの変更案を下書き表示しています。「反映する」まで計画は変わりません。</p>
+        </div>
+      )}
+
       {/* 工程リスト */}
       <div className="mt-6">
         {regenerating ? (
           <StepSkeleton count={project.steps.length} />
         ) : (
           <ol key={`${project.draft_revision}`}>
-            {project.steps.map((s, i) => (
+            {displaySteps.map((s, i) => (
               <StepCard key={s.id} step={s} index={i} delay={isDraft ? i * 70 : 0} />
             ))}
           </ol>
@@ -137,7 +159,18 @@ export default function PlanPage() {
 
       {/* アクションバー */}
       <div className="pb-safe sticky bottom-16 z-20 -mx-4 mt-2 border-t bg-background/90 px-4 py-3 backdrop-blur sm:bottom-0 sm:mx-0 sm:rounded-t-2xl sm:border-x sm:px-4">
-        {isDraft && (
+        {proposal && (
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => chat.discard(proposal.id)} disabled={chat.busyId === proposal.id}>
+              <X /> 破棄
+            </Button>
+            <Button className="flex-[2] sm:ml-auto sm:flex-none sm:px-8" onClick={() => chat.apply(proposal.id)} disabled={chat.busyId === proposal.id}>
+              {chat.busyId === proposal.id ? <Loader2 className="animate-spin" /> : <Check />}
+              変更を反映する
+            </Button>
+          </div>
+        )}
+        {!proposal && isDraft && (
           <div className="flex gap-2">
             <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => setRegenOpen(true)} disabled={busy || regenerating}>
               <RefreshCw className={cn(regenerating && "animate-spin")} /> 作り直す
@@ -148,22 +181,50 @@ export default function PlanPage() {
             </Button>
           </div>
         )}
-        {isReady && (
+        {!proposal && isReady && (
           <Button size="lg" className="w-full" onClick={start} disabled={busy}>
             <Play className="fill-current" /> 最初の工程を始める
           </Button>
         )}
-        {project.status === "active" && (
+        {!proposal && project.status === "active" && (
           <Button size="lg" className="w-full" onClick={() => navigate(`/projects/${project.id}/focus`)}>
             <Play className="fill-current" /> 作業に戻る
           </Button>
         )}
-        {project.status === "completed" && (
+        {!proposal && project.status === "completed" && (
           <Button size="lg" variant="outline" className="w-full" onClick={() => navigate("/")}>
             <Sparkles /> 新しい目標を分解する
           </Button>
         )}
       </div>
+
+      </div>
+
+      {/* PC：右側にAIチャットを常時表示 */}
+      <aside className="hidden lg:block">
+        <div className="sticky top-24 h-[calc(100dvh-8rem)] overflow-hidden rounded-2xl border bg-card shadow-sm">
+          <ChatPanel chat={chat} project={project} context="plan" className="h-full" />
+        </div>
+      </aside>
+
+      {/* スマホ・タブレット：AIに相談ボタン → 下からのシート */}
+      {project.status !== "completed" && (
+        <button
+          onClick={() => setChatOpen(true)}
+          className="fixed bottom-[9.5rem] right-4 z-30 flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-sm font-bold text-background shadow-lg transition-transform active:scale-95 sm:bottom-24 lg:hidden"
+        >
+          <MessageSquareText className="h-4 w-4" />
+          AIと調整
+          {proposal && <span className="h-2 w-2 rounded-full bg-primary ring-2 ring-foreground" aria-label="未反映の変更案あり" />}
+        </button>
+      )}
+      <Dialog open={chatOpen} onOpenChange={setChatOpen}>
+        <DialogContent className="flex h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom)] sm:h-[680px] sm:max-w-lg sm:p-0">
+          <DialogTitle className="sr-only">AIと計画を調整</DialogTitle>
+          <DialogDescription className="sr-only">工程の追加・削除・修正をAIに依頼できます</DialogDescription>
+          <ChatPanel chat={chat} project={project} context="plan" className="min-h-0 flex-1" />
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={regenOpen} onOpenChange={setRegenOpen}>
         <DialogContent>

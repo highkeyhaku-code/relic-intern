@@ -8,4 +8,4 @@ import { mockProvider } from "./mock-provider";
 import type { AIProvider } from "./types";
 
 export const ai: AIProvider = mockProvider;
-export type { BreakdownRequest, BreakdownResult } from "./types";
+export type { BreakdownRequest, BreakdownResult, ChatRequest, ChatResult } from "./types";
