@@ -1,4 +1,4 @@
-import type { ChatContext, GeneratedStep, PlanOperation, Step } from "@/types/domain";
+import type { ChatContext, GeneratedStep, PlanOperation, ReferenceUrl, Step, ToolKind, WindowLayout, WorkType } from "@/types/domain";
 
 export interface BreakdownRequest {
   goal: string;
@@ -38,8 +38,21 @@ export interface ChatResult {
   operations: PlanOperation[];
 }
 
+/** フェーズ4：工程ごとの作業環境の提案（登録済みツールと参考URLの中からだけ選ぶ） */
+export interface EnvironmentRequest {
+  goal: string;
+  steps: { id: string; title: string; description: string; work_type: WorkType; reference_urls: ReferenceUrl[] }[];
+  tools: { id: string; name: string; kind: ToolKind; url: string | null }[];
+}
+
+export interface EnvironmentResult {
+  environments: { step_id: string; tool_ids: string[]; urls: string[]; layout: WindowLayout }[];
+}
+
 export interface AIProvider {
   generateBreakdown(req: BreakdownRequest): Promise<BreakdownResult>;
   /** フェーズ1：計画の調整・作業中の相談 */
   chat(req: ChatRequest): Promise<ChatResult>;
+  /** フェーズ4：作業環境の提案 */
+  suggestEnvironment(req: EnvironmentRequest): Promise<EnvironmentResult>;
 }

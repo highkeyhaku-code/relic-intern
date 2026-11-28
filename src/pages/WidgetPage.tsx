@@ -8,6 +8,7 @@ import { formatDuration } from "@/lib/format";
 import { repository } from "@/lib/repository";
 import { getPinnedWidgetProject, notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
 import { cn } from "@/lib/utils";
+import { hasEnvironment, normalizeEnv } from "@/lib/environment";
 import type { ProjectWithSteps } from "@/types/domain";
 
 /**
@@ -74,9 +75,15 @@ export default function WidgetPage() {
         setDone(true);
         await new Promise((r) => setTimeout(r, 600));
       }
+      const prevStepId = project.current_step_id;
       const p = await fn(project.id);
       setProject(p);
       notifyProjectChanged(p.id);
+      // フェーズ4：次の工程に作業環境があれば、メイン画面で事前確認（ウィジェットは小さいので）
+      const next = p.steps.find((s) => s.id === p.current_step_id);
+      if (desktop && p.status === "active" && next && hasEnvironment(normalizeEnv(next.environment))) {
+        desktop.showMain(`/projects/${p.id}/focus?preflight=1${prevStepId ? `&from=${prevStepId}` : ""}`);
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "保存に失敗しました");
     } finally {

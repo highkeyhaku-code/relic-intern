@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { StepSkeleton } from "@/components/plan/StepCard";
 import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
+import { ToolSetupBanner } from "@/components/tools/ToolSetupBanner";
 import { AIError, ai } from "@/lib/ai";
 import { isCloud, repository } from "@/lib/repository";
 import { notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
@@ -66,6 +67,7 @@ export default function HomePage() {
 
       <div className="relative mx-auto max-w-2xl px-4 pb-10 pt-8 sm:px-6 sm:pt-16">
         {!generating && <LocalImportBanner onImported={loadActive} />}
+        {!generating && <ToolSetupBanner />}
         {!generating && active.length > 0 && (
           <div className="mb-8 space-y-2 sm:mb-12">
             {active.map((p, i) => (

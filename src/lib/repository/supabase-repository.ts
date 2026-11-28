@@ -4,7 +4,7 @@
  * - 本人以外のデータは RLS で読めない・書けない（supabase/schema.sql）
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { ChatMessage, Project, ProjectWithSteps, Step } from "@/types/domain";
+import type { ChatMessage, Project, ProjectWithSteps, Step, Tool } from "@/types/domain";
 import * as S from "./state";
 import type { ProjectRepository } from "./types";
 import type { LocalStore } from "./local-repository";
@@ -149,6 +149,35 @@ export function createSupabaseRepository(supabase: SupabaseClient): ProjectRepos
       return (data as ChatMessage) ?? getMessage(messageId);
     },
 
+    async listTools() {
+      const { data, error } = await supabase.from("tools").select("*").order("created_at");
+      if (error) fail(error, "ツールの読み込みに失敗しました");
+      return data as Tool[];
+    },
+
+    async createTool(input) {
+      const { data, error } = await supabase
+        .from("tools")
+        .insert({ kind: input.kind, name: input.name.trim(), url: input.url ?? null })
+        .select()
+        .single();
+      if (error) fail(error, "ツールの保存に失敗しました");
+      return data as Tool;
+    },
+
+    async updateTool(id, patch) {
+      const { data, error } = await supabase.from("tools").update(patch).eq("id", id).select().single();
+      if (error) fail(error, "ツールの保存に失敗しました");
+      return data as Tool;
+    },
+
+    async deleteTool(id) {
+      const { error } = await supabase.from("tools").delete().eq("id", id);
+      if (error) fail(error, "ツールの削除に失敗しました");
+    },
+
+    setStepEnvironments: (id, envs) => transition(id, (s) => S.setStepEnvironments(s, envs)),
+
     /** ブラウザに保存されていた計画をアカウントに取り込む（ID はそのまま引き継ぐ） */
     async importLocal(store) {
       let count = 0;
@@ -161,6 +190,15 @@ export function createSupabaseRepository(supabase: SupabaseClient): ProjectRepos
           if (error) fail(error, "会話の取り込みに失敗しました");
         }
         count++;
+      }
+      // 登録済みツールも引き継ぐ（同じ名前のものは重複させない）
+      if (store.tools?.length) {
+        const existing = new Set(((await supabase.from("tools").select("name")).data ?? []).map((t: { name: string }) => t.name));
+        const rows = store.tools.filter((t) => !existing.has(t.name)).map(({ id, kind, name, url, created_at }) => ({ id, kind, name, url, created_at }));
+        if (rows.length) {
+          const { error } = await supabase.from("tools").upsert(rows);
+          if (error) fail(error, "ツールの取り込みに失敗しました");
+        }
       }
       return count;
     },

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Cloud, Database, HardDrive, Loader2, LogOut, Monitor, MessageSquare, ShieldCheck, Trash2, Eye, History, UserRound } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ChevronRight, Cloud, Database, HardDrive, Loader2, LogOut, Monitor, MessageSquare, ShieldCheck, Trash2, Eye, History, UserRound, Wrench } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { isCloud, repository } from "@/lib/repository";
 import { notifyProjectChanged } from "@/lib/sync";
@@ -14,8 +15,8 @@ const ROADMAP = [
   { phase: "MVP", title: "AI工程分解・下書き確定・シングルタスク表示", icon: Database, done: true },
   { phase: "フェーズ1", title: "AIとの対話で計画を調整・作業中の相談", icon: MessageSquare, done: true },
   { phase: "フェーズ2", title: "ログイン・クラウド保存・複数プロジェクト", icon: Cloud, done: true },
-  { phase: "フェーズ3", title: "デスクトップ常駐ウィジェット", icon: Monitor, done: true, current: true },
-  { phase: "フェーズ4", title: "OS自動操作（アプリ起動・URL展開・整列）", icon: Monitor },
+  { phase: "フェーズ3", title: "デスクトップ常駐ウィジェット", icon: Monitor, done: true },
+  { phase: "フェーズ4", title: "OS自動操作（アプリ起動・URL展開・整列）", icon: Wrench, done: true, current: true },
   { phase: "フェーズ5", title: "集中の見守り・オフライン作業モード", icon: Eye },
   { phase: "フェーズ6", title: "ワークスペース保存とワンクリック復元", icon: History },
 ];
@@ -88,6 +89,15 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
+      <Link to="/tools" className="flex items-center gap-3 rounded-2xl border bg-card p-5 shadow-sm transition-colors hover:border-primary/40">
+        <Wrench className="h-5 w-5 text-primary" />
+        <div className="min-w-0 flex-1">
+          <p className="text-base font-bold">ツール</p>
+          <p className="text-sm text-muted-foreground">工程を始めるときに自動で開くアプリ・サイト・ファイルの登録</p>
+        </div>
+        <ChevronRight className="h-5 w-5 text-muted-foreground" />
+      </Link>
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -142,7 +152,7 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ3</p>
+      <p className="pb-4 text-center text-xs text-muted-foreground">Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine フェーズ4</p>
     </div>
   );
 }

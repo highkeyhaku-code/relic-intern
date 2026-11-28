@@ -7,9 +7,11 @@
 -- =============================================================
 
 drop function if exists public.save_project_state(jsonb, jsonb, jsonb);
+drop table if exists public.tools cascade;
 drop table if exists public.chat_messages cascade;
 drop table if exists public.steps cascade;
 drop table if exists public.projects cascade;
+drop type if exists tool_kind;
 drop type if exists chat_context;
 drop type if exists proposal_status;
 drop type if exists project_status;
@@ -21,6 +23,7 @@ create type step_status as enum ('pending', 'in_progress', 'done', 'skipped');
 create type project_status as enum ('drafting', 'ready', 'active', 'completed', 'archived');
 create type proposal_status as enum ('pending', 'applied', 'discarded', 'superseded', 'reverted');
 create type chat_context as enum ('plan', 'focus');
+create type tool_kind as enum ('app', 'site', 'file', 'folder');
 
 -- -------------------------------------------------------------
 -- プロジェクト（目標1つ = 1プロジェクト）
@@ -86,12 +89,27 @@ create table public.chat_messages (
 
 create index chat_messages_project_idx on public.chat_messages(project_id, created_at);
 
+-- -------------------------------------------------------------
+-- フェーズ4：ツール管理（1層目：名前と種類。このPCでのパス＝2層目はデスクトップ版の中にだけ保存）
+-- -------------------------------------------------------------
+create table public.tools (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  kind        tool_kind not null,
+  name        text not null check (char_length(name) between 1 and 60),
+  url         text check (url is null or url ~ '^https?://'),
+  created_at  timestamptz not null default now()
+);
+
+create index tools_user_idx on public.tools(user_id, created_at);
+
 -- =============================================================
 -- RLS：ユーザーのデータは本人だけがアクセスできる（企画書 6.2 安全原則）
 -- =============================================================
 alter table public.projects      enable row level security;
 alter table public.steps         enable row level security;
 alter table public.chat_messages enable row level security;
+alter table public.tools         enable row level security;
 
 create policy "own projects" on public.projects
   for all to authenticated
@@ -101,6 +119,10 @@ create policy "own steps" on public.steps
   for all to authenticated
   using (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()))
   with check (exists (select 1 from public.projects p where p.id = project_id and p.user_id = auth.uid()));
+
+create policy "own tools" on public.tools
+  for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 create policy "own chat messages" on public.chat_messages
   for all to authenticated

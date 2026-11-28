@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Check, Clock, Coffee, Loader2, MessageSquareText, Monitor, Play, RefreshCw, Sparkles, Undo2, X } from "lucide-react";
+import { ArrowLeft, Check, Clock, Coffee, Loader2, MessageSquareText, Monitor, Play, RefreshCw, Sparkles, Undo2, Wand2, Wrench, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,13 @@ import { PageLoader } from "@/components/layout/PageLoader";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 import { useChat } from "@/hooks/useChat";
 import { previewOperations } from "@/lib/plan-ops";
+import { EnvironmentChips } from "@/components/env/EnvironmentChips";
+import { EnvironmentDialog } from "@/components/env/EnvironmentDialog";
+import { useTools } from "@/hooks/useTools";
+import { desktop } from "@/lib/desktop";
+import { normalizeEnv } from "@/lib/environment";
+import { suggestEnvironments } from "@/lib/env-suggest";
+import type { Step, StepEnvironment } from "@/types/domain";
 import { useProject } from "@/hooks/useProject";
 import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
@@ -24,6 +31,9 @@ export default function PlanPage() {
   const { project, setProject, loading, busy, run } = useProject(id);
   const chat = useChat(project, setProject, "plan");
   const [chatOpen, setChatOpen] = useState(false);
+  const { tools, bindings } = useTools();
+  const [envStep, setEnvStep] = useState<Step | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
   const [hint, setHint] = useState("");
   const [regenerating, setRegenerating] = useState(false);
@@ -76,7 +86,32 @@ export default function PlanPage() {
   const start = async () => {
     // 確定トーストの「元に戻す」は開始後は無効なので閉じる
     toast.dismiss();
-    if (await run(() => repository.startNextStep(project.id))) navigate(`/projects/${project.id}/focus`);
+    // デスクトップ版：最初の工程の作業環境を事前確認してから開く
+    if (await run(() => repository.startNextStep(project.id))) navigate(`/projects/${project.id}/focus${desktop ? "?preflight=1" : ""}`);
+  };
+
+  const saveEnvironment = async (stepId: string, env: StepEnvironment) => {
+    await run(() => repository.setStepEnvironments(project.id, { [stepId]: env }));
+  };
+
+  /** AI に作業環境を提案してもらう（登録済みツールと参考URLの範囲だけ）。直後なら元に戻せる */
+  const suggest = async () => {
+    setSuggesting(true);
+    try {
+      const before = Object.fromEntries(project.steps.map((s) => [s.id, normalizeEnv(s.environment)]));
+      const envs = await suggestEnvironments(project, tools);
+      const updated = await run(() => repository.setStepEnvironments(project.id, envs));
+      if (updated) {
+        const count = Object.values(envs).filter((e) => e.app_ids.length + e.open_urls.length > 0).length;
+        toast.success(`${count}個の工程に作業環境を設定しました`, {
+          action: { label: "元に戻す", onClick: () => run(() => repository.setStepEnvironments(project.id, before)) },
+        });
+      }
+    } catch (e) {
+      toast.error(e instanceof AIError ? e.message : "作業環境の提案に失敗しました");
+    } finally {
+      setSuggesting(false);
+    }
   };
 
   return (
@@ -146,6 +181,24 @@ export default function PlanPage() {
         </div>
       )}
 
+      {/* フェーズ4：作業環境（工程ごとに開くもの） */}
+      {project.status !== "completed" && !proposal && (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3">
+          <p className="text-sm text-muted-foreground">
+            {tools.length === 0 ? "ツールを登録すると、工程ごとにアプリやページを自動で開けます。" : "工程ごとに、始めるときに開くアプリ・ページを設定できます。"}
+          </p>
+          {tools.length === 0 ? (
+            <Button variant="outline" size="sm" onClick={() => navigate("/tools?setup=1")}>
+              <Wrench /> ツールを登録
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" onClick={suggest} disabled={suggesting || regenerating}>
+              {suggesting ? <Loader2 className="animate-spin" /> : <Wand2 />} 作業環境をAIで提案
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* 工程リスト */}
       <div className="mt-6">
         {regenerating ? (
@@ -153,7 +206,17 @@ export default function PlanPage() {
         ) : (
           <ol key={`${project.draft_revision}`}>
             {displaySteps.map((s, i) => (
-              <StepCard key={s.id} step={s} index={i} delay={isDraft ? i * 70 : 0} />
+              <StepCard
+                key={s.id}
+                step={s}
+                index={i}
+                delay={isDraft ? i * 70 : 0}
+                footer={
+                  !proposal && project.status !== "completed" && (tools.length > 0 || s.environment.app_ids.length + s.environment.open_urls.length > 0) ? (
+                    <EnvironmentChips env={normalizeEnv(s.environment)} tools={tools} onEdit={() => setEnvStep(s)} />
+                  ) : undefined
+                }
+              />
             ))}
           </ol>
         )}
@@ -227,6 +290,15 @@ export default function PlanPage() {
           <ChatPanel chat={chat} project={project} context="plan" className="min-h-0 flex-1" />
         </DialogContent>
       </Dialog>
+
+      <EnvironmentDialog
+        open={!!envStep}
+        onOpenChange={(v) => !v && setEnvStep(null)}
+        step={envStep}
+        tools={tools}
+        bindings={bindings}
+        onSave={(env) => saveEnvironment(envStep!.id, env)}
+      />
 
       <Dialog open={regenOpen} onOpenChange={setRegenOpen}>
         <DialogContent>

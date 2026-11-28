@@ -17,7 +17,7 @@ const CHANGE_TAG: Record<StepChange, { label: string; className: string }> = {
  * 工程カード
  * is_draft = true のときは Ghost UI（半透明・破線・きらめき）で「AIの提案」であることを示す
  */
-export function StepCard({ step, index, delay = 0 }: { step: Step | PreviewStep; index: number; delay?: number }) {
+export function StepCard({ step, index, delay = 0, footer }: { step: Step | PreviewStep; index: number; delay?: number; footer?: React.ReactNode }) {
   const change = "change" in step ? step.change : undefined;
   const previous = "previous" in step ? step.previous : undefined;
   const removed = change === "removed";
@@ -74,6 +74,7 @@ export function StepCard({ step, index, delay = 0 }: { step: Step | PreviewStep;
             <ReferenceLinks urls={step.reference_urls} disabled={ghost} />
           </div>
         )}
+        {footer && !done && !removed && <div className="mt-3 border-t border-dashed pt-2.5">{footer}</div>}
       </div>
     </li>
   );

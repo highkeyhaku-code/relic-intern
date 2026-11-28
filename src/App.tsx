@@ -9,6 +9,7 @@ import FocusPage from "@/pages/FocusPage";
 import CompletePage from "@/pages/CompletePage";
 import ProjectsPage from "@/pages/ProjectsPage";
 import SettingsPage from "@/pages/SettingsPage";
+import ToolsPage from "@/pages/ToolsPage";
 import NotFoundPage from "@/pages/NotFoundPage";
 import LoginPage from "@/pages/auth/LoginPage";
 import SignupPage from "@/pages/auth/SignupPage";
@@ -40,6 +41,7 @@ export default function App() {
               <Route path="/projects" element={<ProjectsPage />} />
               <Route path="/projects/:id/plan" element={<PlanPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/tools" element={<ToolsPage />} />
             </Route>
             {/* 集中画面はナビなしの全画面 */}
             <Route path="/projects/:id/focus" element={<FocusPage />} />

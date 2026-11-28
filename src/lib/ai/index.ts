@@ -12,4 +12,4 @@ import type { AIProvider } from "./types";
 const forceMock = import.meta.env.VITE_AI_PROVIDER === "mock";
 export const ai: AIProvider = supabase && !forceMock ? edgeProvider : mockProvider;
 export { AIError } from "./edge-provider";
-export type { BreakdownRequest, BreakdownResult, ChatRequest, ChatResult } from "./types";
+export type { BreakdownRequest, BreakdownResult, ChatRequest, ChatResult, EnvironmentRequest, EnvironmentResult } from "./types";

@@ -12,6 +12,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, screen, 
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { applyEnvironment, diagnose, dryRunLog, loadBindings, pickPath, scanInstalledApps, setBinding, type ApplyRequest } from "./os";
 
 const DEV_URL = process.env.ELECTRON_START_URL; // 開発時：Vite の URL（例 http://localhost:5173）
 const SCHEME = "app";
@@ -199,6 +200,30 @@ function registerIpc() {
   ipcMain.handle("widget:set-visible", (_e, visible: boolean) => setWidgetVisible(!!visible));
   ipcMain.handle("widget:is-visible", () => !!widgetWindow?.isVisible());
   ipcMain.handle("app:quit", () => app.quit());
+
+  /* ---- フェーズ4：ツール（2層目＝このPCでの場所）と OS 自動操作 ---- */
+  ipcMain.handle("tools:scan", () => scanInstalledApps());
+  ipcMain.handle("tools:pick", (e, kind: "app" | "file" | "folder") =>
+    pickPath(BrowserWindow.fromWebContents(e.sender), kind === "file" || kind === "folder" ? kind : "app")
+  );
+  ipcMain.handle("tools:bindings", () => loadBindings());
+  ipcMain.handle("tools:set-binding", (_e, toolId: string, binding: { path: string; process_name: string | null } | null) => setBinding(String(toolId), binding));
+  ipcMain.handle("env:apply", (_e, req: ApplyRequest) => applyEnvironment(sanitize(req)));
+  ipcMain.handle("env:diagnose", (_e, items: Parameters<typeof diagnose>[0]) => diagnose(Array.isArray(items) ? items.slice(0, 30) : []));
+  ipcMain.handle("env:dry-run-log", () => (process.env.BREAKDOWN_OS_DRYRUN === "1" ? dryRunLog : null));
+}
+
+/**
+ * 安全原則：開けるのは「このPCで登録したツールのパス」と http(s) の URL だけ。
+ * 画面から別のパスが渡されても、ここで取り除く。後片付けは最小化のみ（閉じる操作は存在しない）。
+ */
+function sanitize(req: ApplyRequest): ApplyRequest {
+  const registered = new Set(Object.values(loadBindings()).map((b) => b.path));
+  const open = (Array.isArray(req?.open) ? req.open : [])
+    .filter((o) => (o.kind === "url" ? typeof o.url === "string" && /^https?:\/\//i.test(o.url) : typeof o.path === "string" && registered.has(o.path)))
+    .slice(0, 12);
+  const layout = req?.layout === "split" || req?.layout === "focus" ? req.layout : "none";
+  return { open, arrange: Array.isArray(req?.arrange) ? req.arrange.slice(0, 12) : [], minimize: Array.isArray(req?.minimize) ? req.minimize.slice(0, 20) : [], layout };
 }
 
 /* ---------------- 起動 ---------------- */

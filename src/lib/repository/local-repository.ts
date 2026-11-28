@@ -2,7 +2,7 @@
  * localStorage 版リポジトリ（ログインなしで使うとき）
  * 状態の計算は state.ts に任せ、ここは読み書きだけを担当する。
  */
-import type { ChatMessage, Project, ProjectWithSteps, Step } from "@/types/domain";
+import type { ChatMessage, Project, ProjectWithSteps, Step, Tool } from "@/types/domain";
 import { uid } from "@/lib/id";
 import * as S from "./state";
 import type { ProjectRepository } from "./types";
@@ -13,6 +13,7 @@ export interface LocalStore {
   projects: Project[];
   steps: Step[];
   messages: ChatMessage[];
+  tools: Tool[];
 }
 
 export function loadLocalStore(): LocalStore {
@@ -21,12 +22,12 @@ export function loadLocalStore(): LocalStore {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalStore>;
       // 古いバージョン（messages なし）のデータもそのまま読めるようにする
-      return { projects: parsed.projects ?? [], steps: parsed.steps ?? [], messages: parsed.messages ?? [] };
+      return { projects: parsed.projects ?? [], steps: parsed.steps ?? [], messages: parsed.messages ?? [], tools: parsed.tools ?? [] };
     }
   } catch {
     /* 壊れていたら初期化 */
   }
-  return { projects: [], steps: [], messages: [] };
+  return { projects: [], steps: [], messages: [], tools: [] };
 }
 
 function save(store: LocalStore) {
@@ -149,6 +150,35 @@ export const localRepository: ProjectRepository = {
   async revertProposal(projectId, messageId) {
     return proposalTransition(projectId, messageId, S.revertProposal);
   },
+
+  async listTools() {
+    return [...loadLocalStore().tools].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  },
+
+  async createTool(input) {
+    const store = loadLocalStore();
+    const tool: Tool = { id: uid(), user_id: null, kind: input.kind, name: input.name.trim(), url: input.url ?? null, created_at: now() };
+    store.tools.push(tool);
+    save(store);
+    return { ...tool };
+  },
+
+  async updateTool(id, patch) {
+    const store = loadLocalStore();
+    const t = store.tools.find((x) => x.id === id);
+    if (!t) throw new Error("ツールが見つかりません");
+    Object.assign(t, patch);
+    save(store);
+    return { ...t };
+  },
+
+  async deleteTool(id) {
+    const store = loadLocalStore();
+    store.tools = store.tools.filter((t) => t.id !== id);
+    save(store);
+  },
+
+  setStepEnvironments: async (projectId, envs) => transition(projectId, (s) => S.setStepEnvironments(s, envs)),
 };
 
 function proposalTransition(

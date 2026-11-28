@@ -1,4 +1,4 @@
-import type { ChatMessage, GeneratedStep, Project, ProjectWithSteps, Step } from "@/types/domain";
+import type { ChatMessage, GeneratedStep, Project, ProjectWithSteps, Step, StepEnvironment, Tool, ToolKind } from "@/types/domain";
 
 /**
  * 保存処理のインターフェース（企画書 4章「保存処理を1か所にまとめる」）
@@ -40,6 +40,14 @@ export interface ProjectRepository {
   discardProposal(messageId: string): Promise<ChatMessage>;
   /** 反映を取り消す（その後に工程が進んでいない場合のみ） */
   revertProposal(projectId: string, messageId: string): Promise<{ project: ProjectWithSteps; message: ChatMessage }>;
+
+  /* ---------- フェーズ4：ツール管理（1層目）と工程ごとの作業環境 ---------- */
+  listTools(): Promise<Tool[]>;
+  createTool(input: { kind: ToolKind; name: string; url?: string | null }): Promise<Tool>;
+  updateTool(id: string, patch: { name?: string; url?: string | null }): Promise<Tool>;
+  deleteTool(id: string): Promise<void>;
+  /** 工程ごとの作業環境をまとめて設定（stepId → 環境） */
+  setStepEnvironments(projectId: string, envs: Record<string, StepEnvironment>): Promise<ProjectWithSteps>;
 }
 
 export type { Project };

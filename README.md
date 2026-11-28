@@ -1,4 +1,4 @@
-# Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine（〜フェーズ3）
+# Breakdown — AI-DrivenAutonomous_TaskBreakdown_Engine（〜フェーズ4）
 
 漠然とした目標を入力すると、AIがすぐ着手できる工程（3〜8個）に分解し、
 「今やるべき1つ」だけを表示する目標達成コパイロットのMVPです。
@@ -12,6 +12,7 @@
 | フェーズ1：AIとの対話 | ✅ | チャットで工程の追加・削除・修正・並べ替え・詳細化。変更は下書き表示 → 反映／破棄／元に戻す。作業中の相談 |
 | フェーズ2：クラウド化 | ✅ | メール＋パスワードのログイン、クラウド保存（RLSで本人のみ）、複数プロジェクト管理（進行中／完了／アーカイブ）、ブラウザ保存データの取り込み |
 | フェーズ3：デスクトップ常駐 | ✅ | Electron 版。常に最前面の半透明ウィジェットで工程の開始・完了、メイン画面・Web 版と同期、トレイ常駐 |
+| フェーズ4：OS自動操作 | ✅ | ツール管理の2層構造と初回セットアップ、工程ごとの作業環境（AI提案）、事前確認のうえでアプリ起動・URL展開・ウィンドウ整列、次工程では不要なものだけ最小化 |
 | 本物のAI | ✅ | Edge Function `breakdown-ai` が Claude を呼ぶ。工程分解とAIチャットが自由な言い回しに対応 |
 
 ## 起動
@@ -23,7 +24,7 @@ npm run dev
 
 クラウド保存を使う場合は [docs/supabase-setup.md](docs/supabase-setup.md) の手順で Supabase を準備し、`.env` に接続情報を設定してください。
 本物のAIを使う場合は [docs/ai-setup.md](docs/ai-setup.md) の手順で Edge Function をデプロイしてください。
-デスクトップ版は [docs/desktop.md](docs/desktop.md) を参照してください（`npm run desktop:dev`）。
+デスクトップ版は [docs/desktop.md](docs/desktop.md)、OS自動操作は [docs/os-automation.md](docs/os-automation.md) を参照してください。
 
 ## 技術スタック
 
@@ -56,6 +57,7 @@ npm run dev
 ├─ /projects/:id/complete 完了（全画面）：全工程完了のまとめ
 ├─ /widget                デスクトップ版のウィジェット（常に最前面・半透明。今の工程の開始・完了）
 ├─ /projects              プロジェクト：進行中／完了／アーカイブのタブ・アーカイブ・削除・ブラウザ保存データの取り込み
+├─ /tools                 ツール：アプリ・サイト・ファイルの登録、初回セットアップ、ウィンドウ操作のテスト
 ├─ /settings              設定：アカウント・ログアウト・データの扱い・全データ削除・ロードマップ
 └─ *                      404
 ```

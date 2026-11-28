@@ -3,7 +3,7 @@
  * 保存先（localStorage / Supabase）に関係なく、ここで「次の状態」を計算する。
  * 各リポジトリは「読み込み → ここで計算 → まとめて保存」するだけ。
  */
-import { emptyEnvironment, type ChatMessage, type GeneratedStep, type Project, type ProjectStatus, type Step } from "@/types/domain";
+import { emptyEnvironment, type ChatMessage, type GeneratedStep, type Project, type ProjectStatus, type Step, type StepEnvironment } from "@/types/domain";
 import { applyOperations, validateOperations } from "@/lib/plan-ops";
 import { uid } from "@/lib/id";
 
@@ -139,6 +139,16 @@ function statusFromProgress(p: Project): ProjectStatus {
 export function setArchived(state: ProjectState, archived: boolean): ProjectState {
   const s = clone(state);
   s.project.status = archived ? "archived" : statusFromProgress(s.project);
+  return s;
+}
+
+/** フェーズ4：工程ごとの作業環境（開くツール・URL・整列）を設定。完了済みの工程は変えない */
+export function setStepEnvironments(state: ProjectState, envs: Record<string, StepEnvironment>): ProjectState {
+  const s = clone(state);
+  for (const step of s.steps) {
+    const env = envs[step.id];
+    if (env && step.status !== "done") step.environment = { ...emptyEnvironment(), ...env };
+  }
   return s;
 }
 

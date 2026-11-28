@@ -3,7 +3,7 @@
  * UI確認用。本物のLLMに差し替えても同じ BreakdownResult 形式を返せばよい。
  */
 import type { GeneratedStep } from "@/types/domain";
-import type { AIProvider, BreakdownRequest, BreakdownResult } from "./types";
+import type { AIProvider, BreakdownRequest, BreakdownResult, EnvironmentRequest, EnvironmentResult } from "./types";
 import { mockChat } from "./mock-chat";
 
 type Tpl = Omit<GeneratedStep, "reference_urls"> & { urls?: [string, string][] };
@@ -116,4 +116,27 @@ export const mockProvider: AIProvider = {
     };
   },
   chat: mockChat,
+  suggestEnvironment: async (req) => mockEnvironment(req),
 };
+
+/** モック：工程の文章にツール名が出てくれば選ぶ。PC作業なら参考URLも開く。オフライン作業は何も開かない */
+function mockEnvironment({ steps, tools }: EnvironmentRequest): EnvironmentResult {
+  const HINTS: [RegExp, RegExp][] = [
+    [/(コード|開発|実装|セットアップ|環境|画面を作)/, /(code|vs ?code|visual studio|cursor|terminal|ターミナル|intellij|webstorm)/i],
+    [/(デザイン|ラフ|画面|ムードボード|制作)/, /(figma|canva|photoshop|illustrator|pinterest)/i],
+    [/(書|記事|ブログ|本文|メモ|まとめ)/, /(word|notion|docs|ドキュメント|obsidian|note|メモ)/i],
+    [/(スケジュール|カレンダー|予定|計画)/, /(calendar|カレンダー|outlook|notion)/i],
+    [/(表|集計|分析|スプレッドシート)/, /(excel|sheets|スプレッドシート|numbers)/i],
+  ];
+  return {
+    environments: steps.map((s) => {
+      if (s.work_type === "offline") return { step_id: s.id, tool_ids: [], urls: [], layout: "none" as const };
+      const text = `${s.title} ${s.description}`;
+      const picked = tools.filter((t) => text.toLowerCase().includes(t.name.toLowerCase()) || HINTS.some(([step, tool]) => step.test(text) && tool.test(t.name)));
+      const toolIds = picked.slice(0, 2).map((t) => t.id);
+      const urls = s.reference_urls.slice(0, 1).map((r) => r.url);
+      const count = toolIds.length + urls.length;
+      return { step_id: s.id, tool_ids: toolIds, urls, layout: count >= 2 ? ("split" as const) : count === 1 ? ("focus" as const) : ("none" as const) };
+    }),
+  };
+}

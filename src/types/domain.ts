@@ -22,13 +22,13 @@ export interface ReferenceUrl {
  * MVPでは空のまま保存する。
  */
 export interface StepEnvironment {
-  /** 起動するアプリ（ユーザー登録済みツールのIDを参照 / フェーズ4） */
+  /** 開く登録済みツール（Tool.id。アプリ・サイト・ファイル・フォルダ / フェーズ4） */
   app_ids: string[];
-  /** 自動で開くURL（フェーズ4） */
+  /** 自動で開くURL（参考URLなど、ツール登録していないページ / フェーズ4） */
   open_urls: string[];
-  /** 準備するファイル（フェーズ4） */
+  /** 予約（ファイルは登録済みツールとして app_ids で扱う） */
   file_paths: string[];
-  /** ウィンドウ整列のレイアウト（フェーズ4） */
+  /** ウィンドウ整列のレイアウト（split：左右に並べる / focus：1つを大きく / none：開くだけ） */
   window_layout: "none" | "split" | "focus" | null;
   /** 作業を許可するアプリ（画面切り替え検知 / フェーズ5） */
   allowed_app_ids: string[];
@@ -126,3 +126,34 @@ export interface ChatMessage {
   snapshot: Step[] | null;
   created_at: string;
 }
+
+/* ============================== フェーズ4：OS自動操作 ============================== */
+
+/**
+ * ツール管理の2層構造
+ *  - 1層目（Tool）：ツールの名前と種類。クラウドに保存し、AIはこの一覧の中からだけ提案できる
+ *  - 2層目（ToolBinding）：そのツールがこのPCのどこにあるか。端末ごとに違うのでデスクトップ版の中だけに保存
+ * サイト（site）は URL だけで開けるので 2層目は不要。
+ */
+export type ToolKind = "app" | "site" | "file" | "folder";
+
+/** tools テーブル */
+export interface Tool {
+  id: string;
+  user_id: string | null;
+  kind: ToolKind;
+  name: string;
+  /** site のときの URL */
+  url: string | null;
+  created_at: string;
+}
+
+/** このPCでの実行設定（デスクトップ版のローカルにだけ保存） */
+export interface ToolBinding {
+  /** 実行ファイル・ショートカット・ファイル・フォルダのパス */
+  path: string;
+  /** ウィンドウを探すためのプロセス名（例：Code、chrome、Figma） */
+  process_name: string | null;
+}
+
+export type WindowLayout = "none" | "split" | "focus";

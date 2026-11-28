@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, MessageSquareText, PictureInPicture2, Undo2, X } from "lucide-react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Check, ChevronRight, Clock, Coffee, ListOrdered, Loader2, MessageSquareText, PictureInPicture2, Rocket, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { WorkTypeBadge } from "@/components/plan/WorkTypeBadge";
@@ -11,6 +11,11 @@ import { ChatPanel } from "@/components/chat/ChatPanel";
 import { useChat } from "@/hooks/useChat";
 import { desktop } from "@/lib/desktop";
 import { pinWidgetProject } from "@/lib/sync";
+import { PreflightDialog } from "@/components/env/PreflightDialog";
+import { EnvironmentChips } from "@/components/env/EnvironmentChips";
+import { useTools } from "@/hooks/useTools";
+import { buildPreflight, hasEnvironment, isPreflightEmpty, normalizeEnv, type Preflight } from "@/lib/environment";
+import type { ProjectWithSteps, StepEnvironment } from "@/types/domain";
 import { useProject } from "@/hooks/useProject";
 import { repository } from "@/lib/repository";
 import { formatDuration, formatMinutes } from "@/lib/format";
@@ -27,6 +32,9 @@ export default function FocusPage() {
   const { project, setProject, loading, busy, run } = useProject(id);
   const chat = useChat(project, setProject, "focus");
   const [chatOpen, setChatOpen] = useState(false);
+  const { tools, bindings, loaded: toolsLoaded } = useTools();
+  const [preflight, setPreflight] = useState<{ plan: Preflight; title: string } | null>(null);
+  const [params, setParams] = useSearchParams();
   const [celebrating, setCelebrating] = useState(false);
   const [now, setNow] = useState(Date.now());
 
@@ -34,6 +42,30 @@ export default function FocusPage() {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  /**
+   * フェーズ4：工程の作業環境を事前確認する（デスクトップ版のみ）
+   * prevEnv：直前の工程の環境（差分で「開き直さない・最小化する」を決める）
+   */
+  const openPreflight = (p: ProjectWithSteps, prevEnv: StepEnvironment | null) => {
+    if (!desktop) return;
+    const cur = p.steps.find((s) => s.id === p.current_step_id);
+    if (!cur) return;
+    const plan = buildPreflight(prevEnv, normalizeEnv(cur.environment), tools, bindings);
+    if (!isPreflightEmpty(plan)) setPreflight({ plan, title: cur.title });
+  };
+
+  // 計画画面・ウィジェットから「?preflight=1」で来たら、読み込み後に事前確認を出す
+  useEffect(() => {
+    if (params.get("preflight") !== "1" || !project || !toolsLoaded || project.status !== "active") return;
+    const from = params.get("from");
+    // ウィジェットで完了した直後は、まだ古い状態のことがある → 次の工程に進んだ状態を読み込むまで待つ
+    if (from && project.current_step_id === from) return;
+    const prev = from ? project.steps.find((s) => s.id === from) : null;
+    setParams({}, { replace: true });
+    openPreflight(project, prev ? normalizeEnv(prev.environment) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, project, toolsLoaded]);
 
   // この集中画面のプロジェクトを、デスクトップのウィジェットに表示する対象にする
   useEffect(() => {
@@ -54,6 +86,7 @@ export default function FocusPage() {
   const elapsed = current?.started_at ? now - new Date(current.started_at).getTime() : 0;
 
   const complete = async () => {
+    const prevEnv = current ? normalizeEnv(current.environment) : null;
     setCelebrating(true);
     await new Promise((r) => setTimeout(r, 650));
     const p = await run(() => repository.completeCurrentStep(project.id));
@@ -63,6 +96,7 @@ export default function FocusPage() {
       toast.dismiss();
       navigate(`/projects/${project.id}/complete`);
     } else {
+      openPreflight(p, prevEnv);
       toast.success("おつかれさま！次の工程へ進みます", {
         id: "step-complete", // 連続で完了しても積み重ならないよう同じIDで置き換え
         duration: 3500,
@@ -139,6 +173,15 @@ export default function FocusPage() {
             {current.estimated_minutes && <span className="text-muted-foreground">目安 {formatMinutes(current.estimated_minutes)}</span>}
           </div>
 
+          {desktop && hasEnvironment(normalizeEnv(current.environment)) && (
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <EnvironmentChips env={normalizeEnv(current.environment)} tools={tools} />
+              <Button variant="outline" size="sm" className="h-8" onClick={() => openPreflight(project, null)}>
+                <Rocket /> 作業環境を準備
+              </Button>
+            </div>
+          )}
+
           {offline ? (
             <div className="my-8 flex flex-col items-center text-center">
               <div className="relative flex h-36 w-36 items-center justify-center sm:h-44 sm:w-44">
@@ -202,6 +245,8 @@ export default function FocusPage() {
           </div>
         </div>
       </main>
+
+      <PreflightDialog preflight={preflight?.plan ?? null} stepTitle={preflight?.title ?? ""} onClose={() => setPreflight(null)} />
 
       <Dialog open={chatOpen} onOpenChange={setChatOpen}>
         <DialogContent className="flex h-[88dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom)] sm:h-[680px] sm:max-w-lg sm:p-0">

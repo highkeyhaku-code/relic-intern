@@ -8,7 +8,7 @@ import { FunctionsHttpError } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { mockProvider } from "./mock-provider";
-import type { AIProvider, BreakdownResult, ChatResult } from "./types";
+import type { AIProvider, BreakdownResult, ChatResult, EnvironmentResult } from "./types";
 
 const FUNCTION_NAME = "breakdown-ai";
 let notDeployed = false;
@@ -46,5 +46,9 @@ export const edgeProvider: AIProvider = {
     // 工程はAIに必要な項目だけ送る
     const steps = req.steps.map(({ id, title, description, work_type, estimated_minutes, status }) => ({ id, title, description, work_type, estimated_minutes, status }));
     return (await invoke<ChatResult>({ action: "chat", ...req, steps })) ?? mockProvider.chat(req);
+  },
+  async suggestEnvironment(req) {
+    // 送るのはツールの名前と種類（このPCでのパスは送らない）
+    return (await invoke<EnvironmentResult>({ action: "environment", ...req })) ?? mockProvider.suggestEnvironment(req);
   },
 };

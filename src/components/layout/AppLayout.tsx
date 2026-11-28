@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { FolderKanban, HardDrive, LogOut, PictureInPicture2, Settings, Sparkles } from "lucide-react";
+import { FolderKanban, HardDrive, LogOut, PictureInPicture2, Settings, Sparkles, Wrench } from "lucide-react";
 import { desktop } from "@/lib/desktop";
 import { cn as cx } from "@/lib/utils";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 const NAV = [
   { to: "/", label: "新しい目標", icon: Sparkles, end: true },
   { to: "/projects", label: "プロジェクト", icon: FolderKanban, end: true },
+  { to: "/tools", label: "ツール", icon: Wrench, end: true },
   { to: "/settings", label: "設定", icon: Settings, end: false },
 ];
 
@@ -102,7 +103,7 @@ export function AppLayout() {
 
       {/* スマホ：ボトムナビ */}
       <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t bg-card/95 backdrop-blur sm:hidden">
-        <div className="grid h-16 grid-cols-3">
+        <div className="grid h-16 grid-cols-4">
           {NAV.map((n) => (
             <NavLink
               key={n.to}

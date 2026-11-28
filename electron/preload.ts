@@ -20,4 +20,16 @@ contextBridge.exposeInMainWorld("desktop", {
   quit: () => ipcRenderer.invoke("app:quit"),
   onNavigate: (cb: (route: string) => void) => on("navigate", (route) => cb(route as string)),
   onWidgetVisibility: (cb: (visible: boolean) => void) => on("widget:visibility", (v) => cb(v as boolean)),
+  // フェーズ4：ツールの場所（このPC）と OS 自動操作
+  tools: {
+    scan: () => ipcRenderer.invoke("tools:scan"),
+    pick: (kind: "app" | "file" | "folder") => ipcRenderer.invoke("tools:pick", kind),
+    getBindings: () => ipcRenderer.invoke("tools:bindings"),
+    setBinding: (toolId: string, binding: { path: string; process_name: string | null } | null) => ipcRenderer.invoke("tools:set-binding", toolId, binding),
+  },
+  env: {
+    apply: (req: unknown) => ipcRenderer.invoke("env:apply", req),
+    diagnose: (items: unknown) => ipcRenderer.invoke("env:diagnose", items),
+    dryRunLog: () => ipcRenderer.invoke("env:dry-run-log"),
+  },
 });
