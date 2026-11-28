@@ -6,6 +6,8 @@ export interface BreakdownRequest {
   hint?: string;
   /** 何回目の生成か。作り直しで違う案を出すために使う */
   revision: number;
+  /** 作り直し時：前回の工程名（同じ案を繰り返さないため） */
+  previous_titles?: string[];
 }
 
 export interface BreakdownResult {
@@ -16,8 +18,8 @@ export interface BreakdownResult {
 
 /**
  * AIプロバイダのインターフェース
- * MVP（UIのみ）ではモック。本番では Supabase Edge Function 経由で LLM を呼び出す
- * （APIキーをブラウザに置かないため）。
+ * - mockProvider：キーワードで動くモック（ブラウザ保存モード／Edge Function 未デプロイ時）
+ * - edgeProvider：Supabase Edge Function（breakdown-ai）経由で Claude を呼ぶ（APIキーはサーバー側）
  */
 export interface ChatRequest {
   goal: string;

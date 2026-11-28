@@ -11,6 +11,12 @@ import type { LocalStore } from "./local-repository";
 
 type Row = Project & { steps: Step[] };
 
+/**
+ * projects と steps の間には外部キーが2本ある（steps.project_id と projects.current_step_id）ため、
+ * 埋め込み時はどちらの関係かを明示する（しないと PGRST201 で読み込めない）
+ */
+const WITH_STEPS = "*, steps!steps_project_id_fkey(*)";
+
 function fail(error: { message: string } | null, fallback: string): never {
   throw new Error(error?.message ? `${fallback}（${error.message}）` : fallback);
 }
@@ -24,7 +30,7 @@ const fromState = (s: S.ProjectState): ProjectWithSteps => ({ ...s.project, upda
 
 export function createSupabaseRepository(supabase: SupabaseClient): ProjectRepository & { importLocal(store: LocalStore): Promise<number> } {
   async function getProject(id: string): Promise<ProjectWithSteps | null> {
-    const { data, error } = await supabase.from("projects").select("*, steps(*)").eq("id", id).maybeSingle();
+    const { data, error } = await supabase.from("projects").select(WITH_STEPS).eq("id", id).maybeSingle();
     if (error) fail(error, "プロジェクトの読み込みに失敗しました");
     return data ? toProject(data as Row) : null;
   }
@@ -64,7 +70,7 @@ export function createSupabaseRepository(supabase: SupabaseClient): ProjectRepos
     kind: "cloud",
 
     async listProjects() {
-      const { data, error } = await supabase.from("projects").select("*, steps(*)").order("updated_at", { ascending: false });
+      const { data, error } = await supabase.from("projects").select(WITH_STEPS).order("updated_at", { ascending: false });
       if (error) fail(error, "プロジェクト一覧の読み込みに失敗しました");
       return (data as Row[]).map(toProject);
     },
@@ -74,7 +80,7 @@ export function createSupabaseRepository(supabase: SupabaseClient): ProjectRepos
     async getActiveProject() {
       const { data, error } = await supabase
         .from("projects")
-        .select("*, steps(*)")
+        .select(WITH_STEPS)
         .not("status", "in", "(completed,archived)")
         .order("updated_at", { ascending: false })
         .limit(1)

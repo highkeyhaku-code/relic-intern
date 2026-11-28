@@ -3,13 +3,15 @@
 漠然とした目標を入力すると、AIがすぐ着手できる工程（3〜8個）に分解し、
 「今やるべき1つ」だけを表示する目標達成コパイロットのMVPです。
 
-> AIは現在モック。保存先は **Supabase の接続情報があればクラウド（要ログイン）、なければブラウザの localStorage** に自動で切り替わります。
+> **Supabase の接続情報があれば**：クラウド保存（要ログイン）＋ 本物のAI（Claude、Edge Function 経由）
+> **なければ**：ブラウザ保存（localStorage）＋ 簡易AI（キーワードで動くモック）
 
 | フェーズ | 状態 | 内容 |
 | --- | --- | --- |
 | MVP | ✅ | AI工程分解・下書き確定・シングルタスク表示・進捗のブラウザ保存 |
 | フェーズ1：AIとの対話 | ✅ | チャットで工程の追加・削除・修正・並べ替え・詳細化。変更は下書き表示 → 反映／破棄／元に戻す。作業中の相談 |
-| フェーズ2：クラウド化 | ✅（Supabase 接続待ち） | メール＋パスワードのログイン、クラウド保存（RLSで本人のみ）、複数プロジェクト管理（進行中／完了／アーカイブ）、ブラウザ保存データの取り込み |
+| フェーズ2：クラウド化 | ✅ | メール＋パスワードのログイン、クラウド保存（RLSで本人のみ）、複数プロジェクト管理（進行中／完了／アーカイブ）、ブラウザ保存データの取り込み |
+| 本物のAI | ✅ | Edge Function `breakdown-ai` が Claude を呼ぶ。工程分解とAIチャットが自由な言い回しに対応 |
 
 ## 起動
 
@@ -19,6 +21,7 @@ npm run dev
 ```
 
 クラウド保存を使う場合は [docs/supabase-setup.md](docs/supabase-setup.md) の手順で Supabase を準備し、`.env` に接続情報を設定してください。
+本物のAIを使う場合は [docs/ai-setup.md](docs/ai-setup.md) の手順で Edge Function をデプロイしてください。
 
 ## 技術スタック
 
@@ -30,7 +33,8 @@ npm run dev
 | スタイル | Tailwind CSS v3 + tailwindcss-animate | bolt で最も安定している v3 系 |
 | UIコンポーネント | shadcn/ui（Radix UI ベース） | `components.json` 同梱。`npx shadcn add` で追加可能 |
 | アイコン / 通知 | lucide-react / sonner | shadcn/ui 標準の組み合わせ |
-| バックエンド（予定） | Supabase（Auth / Postgres + RLS / Edge Functions） | `@supabase/supabase-js` 導入済み、`supabase/schema.sql` 用意済み |
+| バックエンド | Supabase（Auth / Postgres + RLS / Edge Functions） | ログイン・クラウド保存・AI呼び出し |
+| AI | Claude（Anthropic API）＋ Edge Function（Deno） | APIキーはサーバー側のみ。JSON スキーマで出力を固定 |
 | フォント | Inter + Noto Sans JP + JetBrains Mono | 静かで読みやすい、集中を邪魔しないトーン |
 
 ## サイトマップ
@@ -66,7 +70,8 @@ src/
 ├─ lib/ai/                      ★AIの集約点
 │   ├─ mock-provider.ts         MVP：テンプレートで工程を生成するモック
 │   ├─ mock-chat.ts             フェーズ1：日本語の指示を解釈して変更案を返すモック
-│   └─ index.ts                 ← Edge Function 呼び出しに差し替え
+│   ├─ edge-provider.ts         Edge Function（breakdown-ai）経由で Claude を呼ぶ。未デプロイ時はモックで続行
+│   └─ index.ts                 クラウドモードなら edge、ブラウザ保存モードなら mock
 ├─ lib/plan-ops.ts              変更操作（追加/修正/削除/移動）の適用・検証・下書きプレビュー（純粋関数）
 ├─ hooks/useChat.ts             会話と変更案（下書き → 反映 / 破棄 / 元に戻す）の状態管理
 ├─ components/chat/             チャットパネル・変更案カード
@@ -78,8 +83,7 @@ src/
 └─ pages/                       各画面
 supabase/
 ├─ schema.sql                   projects / steps / chat_messages + RLS（本人のみ）+ RPC save_project_state
-├─ functions/generate-breakdown 工程生成 Edge Function の仕様
-└─ functions/plan-chat          計画調整・相談 Edge Function の仕様
+└─ functions/breakdown-ai       Edge Function：工程分解（action: breakdown）と計画調整チャット（action: chat）
 ```
 
 ## MVP完成条件との対応
@@ -122,6 +126,12 @@ supabase/
 
 セットアップ手順：[docs/supabase-setup.md](docs/supabase-setup.md)
 
-### 次にやること（Supabase 接続後）
+## 本物のAI（Claude）
 
-- 工程生成・計画調整用の Edge Function（`supabase/functions/*/README.md`）を作り、`src/lib/ai/index.ts` を差し替え（APIキーはブラウザに置かない）
+- Edge Function `supabase/functions/breakdown-ai/index.ts` が Anthropic API（Claude Opus 5.5）を呼ぶ
+  - 出力は JSON スキーマで固定（工程分解：title + steps / チャット：reply + operations）
+  - 工程は `S1, S2…` の参照IDで AI に渡し、関数側で実IDに戻す。完了済みの工程の変更・進行中の工程の削除などの守れない操作は関数側でも除外
+  - ログイン中のユーザーだけが呼べる（関数内でトークンを検証）。APIキーは Supabase Secrets のみ
+  - 安全分類で断られた場合はサーバー側フォールバックで別モデルが引き継ぐ
+- 関数が未デプロイ・接続できない場合、アプリは簡易AI（モック）で続行し、トーストで案内
+- 手順：[docs/ai-setup.md](docs/ai-setup.md)

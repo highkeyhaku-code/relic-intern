@@ -11,7 +11,7 @@ import { ChatPanel } from "@/components/chat/ChatPanel";
 import { useChat } from "@/hooks/useChat";
 import { previewOperations } from "@/lib/plan-ops";
 import { useProject } from "@/hooks/useProject";
-import { ai } from "@/lib/ai";
+import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
 import { STATUS_LABEL, formatMinutes } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -59,10 +59,15 @@ export default function PlanPage() {
     if (chat.pending) await chat.discard(chat.pending.id);
     setRegenerating(true);
     try {
-      const result = await ai.generateBreakdown({ goal: project.goal, hint: hint.trim() || undefined, revision: project.draft_revision + 1 });
+      const result = await ai.generateBreakdown({
+        goal: project.goal,
+        hint: hint.trim() || undefined,
+        revision: project.draft_revision + 1,
+        previous_titles: project.steps.map((s) => s.title),
+      });
       if (await run(() => repository.replaceDraftSteps(project.id, result.steps))) setHint("");
-    } catch {
-      toast.error("作り直しに失敗しました");
+    } catch (e) {
+      toast.error(e instanceof AIError ? e.message : "作り直しに失敗しました");
     } finally {
       setRegenerating(false);
     }
