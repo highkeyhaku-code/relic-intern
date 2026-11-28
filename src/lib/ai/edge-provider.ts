@@ -49,6 +49,18 @@ export const edgeProvider: AIProvider = {
   },
   async suggestEnvironment(req) {
     // 送るのはツールの名前と種類（このPCでのパスは送らない）
-    return (await invoke<EnvironmentResult>({ action: "environment", ...req })) ?? mockProvider.suggestEnvironment(req);
+    try {
+      return (await invoke<EnvironmentResult>({ action: "environment", ...req })) ?? mockProvider.suggestEnvironment(req);
+    } catch (e) {
+      // Edge Function がフェーズ4より前の版だと「action」を知らないと返る → 簡易AIで続行
+      if (e instanceof AIError && /action/.test(e.message)) {
+        toast("AI（Edge Function）が古い版のため、簡易AIで提案しました", {
+          id: "ai-env-fallback",
+          description: "docs/os-automation.md の手順で Edge Function を更新すると、本物のAIで提案します",
+        });
+        return mockProvider.suggestEnvironment(req);
+      }
+      throw e;
+    }
   },
 };
