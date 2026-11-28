@@ -5,9 +5,12 @@ import type { ChatMessage, GeneratedStep, Project, ProjectWithSteps, Step } from
  * 画面はこのインターフェースだけを使い、保存先（localStorage / Supabase）を直接扱わない。
  */
 export interface ProjectRepository {
-  listProjects(): Promise<Project[]>;
+  /** "local"：ブラウザ保存 / "cloud"：Supabase */
+  readonly kind: "local" | "cloud";
+
+  listProjects(): Promise<ProjectWithSteps[]>;
   getProject(id: string): Promise<ProjectWithSteps | null>;
-  /** 進行中（未完了）の最新プロジェクト。「続きから再開」に使う */
+  /** 進行中（未完了・未アーカイブ）の最新プロジェクト。「続きから再開」に使う */
   getActiveProject(): Promise<ProjectWithSteps | null>;
   /** AIの生成結果を下書きとして新規保存 */
   createDraftProject(goal: string, title: string, steps: GeneratedStep[]): Promise<ProjectWithSteps>;
@@ -23,6 +26,8 @@ export interface ProjectRepository {
   completeCurrentStep(projectId: string): Promise<ProjectWithSteps>;
   /** 現在の工程をひとつ前に戻す（誤操作対策） */
   undoLastComplete(projectId: string): Promise<ProjectWithSteps>;
+  /** フェーズ2：アーカイブ／アーカイブ解除 */
+  setArchived(projectId: string, archived: boolean): Promise<ProjectWithSteps>;
   deleteProject(projectId: string): Promise<void>;
   updateStep(stepId: string, patch: Partial<Pick<Step, "resume_note">>): Promise<void>;
 
@@ -36,3 +41,5 @@ export interface ProjectRepository {
   /** 反映を取り消す（その後に工程が進んでいない場合のみ） */
   revertProposal(projectId: string, messageId: string): Promise<{ project: ProjectWithSteps; message: ChatMessage }>;
 }
+
+export type { Project };

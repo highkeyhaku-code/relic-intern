@@ -6,10 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { StepSkeleton } from "@/components/plan/StepCard";
+import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
 import { ai } from "@/lib/ai";
-import { repository } from "@/lib/repository";
+import { isCloud, repository } from "@/lib/repository";
 import { STATUS_LABEL } from "@/lib/format";
 import type { ProjectWithSteps } from "@/types/domain";
+import { cn } from "@/lib/utils";
 
 const EXAMPLES = ["ポートフォリオサイトを作って公開したい", "3ヶ月でTOEIC 700点を取りたい", "技術ブログを1本書きたい", "引っ越しの準備を進めたい"];
 
@@ -20,10 +22,17 @@ export default function HomePage() {
   const [goal, setGoal] = useState("");
   const [generating, setGenerating] = useState(false);
   const [msgIndex, setMsgIndex] = useState(0);
-  const [active, setActive] = useState<ProjectWithSteps | null>(null);
+  const [active, setActive] = useState<ProjectWithSteps[]>([]);
+
+  // 進行中のプロジェクト（最大3件）を「続きから再開」に表示
+  const loadActive = () =>
+    repository
+      .listProjects()
+      .then((list) => setActive(list.filter((p) => p.status !== "completed" && p.status !== "archived").slice(0, 3)))
+      .catch(() => undefined);
 
   useEffect(() => {
-    repository.getActiveProject().then(setActive);
+    loadActive();
   }, []);
 
   useEffect(() => {
@@ -52,7 +61,19 @@ export default function HomePage() {
       <div className="bg-grid pointer-events-none absolute inset-0 [mask-image:radial-gradient(ellipse_at_top,black_20%,transparent_70%)]" />
 
       <div className="relative mx-auto max-w-2xl px-4 pb-10 pt-8 sm:px-6 sm:pt-16">
-        {active && !generating && <ResumeCard project={active} />}
+        {!generating && <LocalImportBanner onImported={loadActive} />}
+        {!generating && active.length > 0 && (
+          <div className="mb-8 space-y-2 sm:mb-12">
+            {active.map((p, i) => (
+              <ResumeCard key={p.id} project={p} primary={i === 0} />
+            ))}
+            {active.length >= 3 && (
+              <Link to="/projects" className="block pt-1 text-center text-xs font-semibold text-muted-foreground hover:text-primary">
+                すべてのプロジェクトを見る →
+              </Link>
+            )}
+          </div>
+        )}
 
         {generating ? (
           <div className="animate-rise-in">
@@ -139,7 +160,7 @@ export default function HomePage() {
               <span>
                 工程の生成・調整のため、入力した目標とAIへのメッセージ、工程の内容のみをAIサービスへ送信します。
                 <strong className="text-foreground">個人情報や機密情報は入力しないでください。</strong>
-                計画と進捗はこのブラウザ内にだけ保存されます。
+                {isCloud ? "計画と進捗はあなただけがアクセスできる状態でクラウドに保存されます。" : "計画と進捗はこのブラウザ内にだけ保存されます。"}
               </span>
             </p>
 
@@ -151,7 +172,7 @@ export default function HomePage() {
   );
 }
 
-function ResumeCard({ project }: { project: ProjectWithSteps }) {
+function ResumeCard({ project, primary }: { project: ProjectWithSteps; primary: boolean }) {
   const done = project.steps.filter((s) => s.status === "done").length;
   const total = project.steps.length;
   const current = project.steps.find((s) => s.id === project.current_step_id);
@@ -160,20 +181,26 @@ function ResumeCard({ project }: { project: ProjectWithSteps }) {
   return (
     <Link
       to={to}
-      className="group mb-8 block animate-rise-in rounded-2xl border border-primary/30 bg-card p-4 shadow-sm transition-all hover:border-primary hover:shadow-md sm:mb-12"
+      className={cn(
+        "group block animate-rise-in rounded-2xl border bg-card p-4 shadow-sm transition-all hover:border-primary hover:shadow-md",
+        primary ? "border-primary/30" : "py-3"
+      )}
     >
       <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+        <div className={cn("flex shrink-0 items-center justify-center rounded-xl", primary ? "h-10 w-10 bg-primary text-primary-foreground" : "h-8 w-8 bg-secondary text-muted-foreground")}>
           <Play className="h-4 w-4 fill-current" />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold text-primary">続きから再開 ・ {STATUS_LABEL[project.status]}</p>
+          <p className={cn("text-xs font-semibold", primary ? "text-primary" : "text-muted-foreground")}>
+            {primary ? "続きから再開 ・ " : ""}
+            {STATUS_LABEL[project.status]}
+          </p>
           <p className="truncate font-bold">{project.title}</p>
-          {current && <p className="truncate text-xs text-muted-foreground">いまの工程：{current.title}</p>}
+          {current && primary && <p className="truncate text-xs text-muted-foreground">いまの工程：{current.title}</p>}
         </div>
         <ArrowRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1 group-hover:text-primary" />
       </div>
-      {project.status === "active" && (
+      {project.status === "active" && primary && (
         <div className="mt-3 flex items-center gap-3">
           <Progress value={(done / total) * 100} className="h-1.5" />
           <span className="shrink-0 font-mono text-xs text-muted-foreground">
