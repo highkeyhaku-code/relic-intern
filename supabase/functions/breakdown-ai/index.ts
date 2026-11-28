@@ -14,6 +14,7 @@
  *   ANTHROPIC_MODEL    任意（既定: claude-opus-5-5）
  *   BREAKDOWN_EFFORT   任意（既定: medium）  工程分解の思考の深さ
  *   CHAT_EFFORT        任意（既定: low）     チャットの思考の深さ（返答の速さ優先）
+ *   ANTHROPIC_WORKSPACE_ID 任意  ワークスペースに紐づけていないキーを使う場合のみ（wrkspc_...）
  * SUPABASE_URL / SUPABASE_ANON_KEY は Supabase が自動で設定する。
  * ------------------------------------------------------------
  */
@@ -91,7 +92,12 @@ const str = (v: unknown, max: number, label: string): string => {
 let anthropic: Anthropic | null = null;
 function client() {
   if (!env("ANTHROPIC_API_KEY")) throw new HttpError(500, "AIのAPIキーが設定されていません（Secrets の ANTHROPIC_API_KEY）");
-  anthropic ??= new Anthropic({ apiKey: env("ANTHROPIC_API_KEY") });
+  // ワークスペースに紐づけていないキーは、どのワークスペースで使うかをヘッダーで指定する必要がある
+  const workspace = env("ANTHROPIC_WORKSPACE_ID");
+  anthropic ??= new Anthropic({
+    apiKey: env("ANTHROPIC_API_KEY"),
+    defaultHeaders: workspace ? { "anthropic-workspace-id": workspace } : undefined,
+  });
   return anthropic;
 }
 
