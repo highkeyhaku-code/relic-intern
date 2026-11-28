@@ -108,6 +108,14 @@ function walk(dir: string, depth: number, out: string[], match: (f: string) => b
 }
 
 export function scanInstalledApps(): DetectedApp[] {
+  // テスト用：ドライラン中に限り、決まったアプリ一覧を返す（OSに関係なく同じテストを動かすため）
+  if (DRY_RUN && process.env.BREAKDOWN_FAKE_APPS) {
+    try {
+      return JSON.parse(process.env.BREAKDOWN_FAKE_APPS) as DetectedApp[];
+    } catch {
+      return [];
+    }
+  }
   const found: DetectedApp[] = [];
   if (process.platform === "win32") {
     const dirs = [

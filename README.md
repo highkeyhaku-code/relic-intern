@@ -26,6 +26,8 @@ npm run dev
 本物のAIを使う場合は [docs/ai-setup.md](docs/ai-setup.md) の手順で Edge Function をデプロイしてください。
 デスクトップ版は [docs/desktop.md](docs/desktop.md)、OS自動操作は [docs/os-automation.md](docs/os-automation.md) を参照してください。
 
+テスト：`npm test`（単体テスト）／`npm run test:e2e`（デスクトップ版の通しテスト）。詳しくは [docs/testing.md](docs/testing.md)。
+
 ## 技術スタック
 
 | 分類 | 採用技術 | 理由 |
