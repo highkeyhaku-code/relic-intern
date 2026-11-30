@@ -15,8 +15,8 @@ import { EnvironmentDialog } from "@/components/env/EnvironmentDialog";
 import { useTools } from "@/hooks/useTools";
 import { desktop } from "@/lib/desktop";
 import { normalizeEnv } from "@/lib/environment";
-import { suggestEnvironments } from "@/lib/env-suggest";
-import type { Step, StepEnvironment } from "@/types/domain";
+import { sanitizeGeneratedSteps, suggestEnvironments } from "@/lib/env-suggest";
+import type { Step, StepEnvironment, SuggestedTool } from "@/types/domain";
 import { useProject } from "@/hooks/useProject";
 import { AIError, ai } from "@/lib/ai";
 import { repository } from "@/lib/repository";
@@ -31,7 +31,7 @@ export default function PlanPage() {
   const { project, setProject, loading, busy, run } = useProject(id);
   const chat = useChat(project, setProject, "plan");
   const [chatOpen, setChatOpen] = useState(false);
-  const { tools, bindings } = useTools();
+  const { tools, bindings, reload: reloadTools } = useTools();
   const [envStep, setEnvStep] = useState<Step | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
@@ -74,8 +74,9 @@ export default function PlanPage() {
         hint: hint.trim() || undefined,
         revision: project.draft_revision + 1,
         previous_titles: project.steps.map((s) => s.title),
+        tools: tools.map(({ id, name, kind, url }) => ({ id, name, kind, url })),
       });
-      if (await run(() => repository.replaceDraftSteps(project.id, result.steps))) setHint("");
+      if (await run(() => repository.replaceDraftSteps(project.id, sanitizeGeneratedSteps(result.steps, tools)))) setHint("");
     } catch (e) {
       toast.error(e instanceof AIError ? e.message : "作り直しに失敗しました");
     } finally {
@@ -92,6 +93,55 @@ export default function PlanPage() {
 
   const saveEnvironment = async (stepId: string, env: StepEnvironment) => {
     await run(() => repository.setStepEnvironments(project.id, { [stepId]: env }));
+  };
+
+  /**
+   * 新しいツールの提案を「登録して使う」
+   * サイトはそのまま登録、アプリはデスクトップ版でこのPCの場所を選んで登録。
+   * 同じツールを提案されている工程すべてに追加する
+   */
+  const adoptSuggestion = async (sg: SuggestedTool) => {
+    try {
+      let toolId: string;
+      if (sg.kind === "site") {
+        toolId = (await repository.createTool({ kind: "site", name: sg.name, url: sg.url })).id;
+      } else {
+        if (!desktop) {
+          toast("アプリの登録はデスクトップ版で行えます", { description: "Web 版ではサイトだけ登録できます" });
+          return;
+        }
+        const picked = await desktop.tools.pick("app");
+        if (!picked) return;
+        const tool = await repository.createTool({ kind: "app", name: sg.name });
+        await desktop.tools.setBinding(tool.id, { path: picked.path, process_name: picked.process_name });
+        toolId = tool.id;
+      }
+      const envs: Record<string, StepEnvironment> = {};
+      for (const st of project.steps) {
+        const env = normalizeEnv(st.environment);
+        if (!(env.suggested_tools ?? []).some((x) => x.name === sg.name)) continue;
+        const app_ids = env.app_ids.includes(toolId) ? env.app_ids : [...env.app_ids, toolId];
+        const count = app_ids.length + env.open_urls.length;
+        envs[st.id] = {
+          ...env,
+          app_ids,
+          // 提案の参考URL（AI サイトなど）と同じページは、ツールとして開くので重ねない
+          open_urls: sg.url ? env.open_urls.filter((u) => !u.startsWith(sg.url!)) : env.open_urls,
+          window_layout: env.window_layout ?? (count >= 2 ? "split" : "focus"),
+          suggested_tools: (env.suggested_tools ?? []).filter((x) => x.name !== sg.name),
+        };
+      }
+      await run(() => repository.setStepEnvironments(project.id, envs));
+      await reloadTools();
+      toast.success(`「${sg.name}」を登録し、${Object.keys(envs).length}個の工程の作業環境に追加しました`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "登録に失敗しました");
+    }
+  };
+
+  const dismissSuggestion = async (step: Step, sg: SuggestedTool) => {
+    const env = normalizeEnv(step.environment);
+    await run(() => repository.setStepEnvironments(project.id, { [step.id]: { ...env, suggested_tools: (env.suggested_tools ?? []).filter((x) => x.name !== sg.name) } }));
   };
 
   /** AI に作業環境を提案してもらう（登録済みツールと参考URLの範囲だけ）。直後なら元に戻せる */
@@ -185,7 +235,9 @@ export default function PlanPage() {
       {project.status !== "completed" && !proposal && (
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3">
           <p className="text-sm text-muted-foreground">
-            {tools.length === 0 ? "ツールを登録すると、工程ごとにアプリやページを自動で開けます。" : "工程ごとに、始めるときに開くアプリ・ページを設定できます。"}
+            {tools.length === 0
+              ? "ツールを登録すると、工程ごとにアプリやページを自動で開けます。"
+              : "工程ごとに、始めるときに開くアプリ・ページを設定しています。AIチャットで「2番目は〜を開いて」と相談することもできます。"}
           </p>
           {tools.length === 0 ? (
             <Button variant="outline" size="sm" onClick={() => navigate("/tools?setup=1")}>
@@ -212,8 +264,16 @@ export default function PlanPage() {
                 index={i}
                 delay={isDraft ? i * 70 : 0}
                 footer={
-                  !proposal && project.status !== "completed" && (tools.length > 0 || s.environment.app_ids.length + s.environment.open_urls.length > 0) ? (
-                    <EnvironmentChips env={normalizeEnv(s.environment)} tools={tools} onEdit={() => setEnvStep(s)} />
+                  !proposal &&
+                  project.status !== "completed" &&
+                  (tools.length > 0 || s.environment.app_ids.length + s.environment.open_urls.length > 0 || (s.environment.suggested_tools ?? []).length > 0) ? (
+                    <EnvironmentChips
+                      env={normalizeEnv(s.environment)}
+                      tools={tools}
+                      onEdit={() => setEnvStep(s)}
+                      onAdopt={adoptSuggestion}
+                      onDismiss={(sg) => dismissSuggestion(s, sg)}
+                    />
                   ) : undefined
                 }
               />

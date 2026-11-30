@@ -34,6 +34,8 @@ export interface StepEnvironment {
   browser_mode: "windows" | "tabs" | null;
   /** 計画にないウィンドウも最小化する（閉じない） */
   hide_others: boolean;
+  /** AI が提案する、まだ登録していないツール（登録するまでは開かない） */
+  suggested_tools?: SuggestedTool[];
   /** 作業を許可するアプリ（画面切り替え検知 / フェーズ5） */
   allowed_app_ids: string[];
 }
@@ -79,6 +81,16 @@ export interface ProjectWithSteps extends Project {
   steps: Step[];
 }
 
+/** まだ登録していないツールの提案（新しく使い始めると効率が上がるもの） */
+export interface SuggestedTool {
+  name: string;
+  kind: "app" | "site";
+  /** サイトの URL（アプリは null） */
+  url: string | null;
+  /** なぜ使うと良いか */
+  reason: string;
+}
+
 /** AIが返す工程案（DB保存前の形） */
 export interface GeneratedStep {
   title: string;
@@ -86,6 +98,14 @@ export interface GeneratedStep {
   work_type: WorkType;
   reference_urls: ReferenceUrl[];
   estimated_minutes: number | null;
+  /** フェーズ4：最初の分解と同時に提案する作業環境（登録済みツール・参考URL・新しいツールの提案） */
+  environment?: {
+    tool_ids: string[];
+    urls: string[];
+    layout: "none" | "split" | "focus";
+    browser_mode: "windows" | "tabs" | null;
+    suggested_tools: SuggestedTool[];
+  };
 }
 
 export const emptyEnvironment = (): StepEnvironment => ({
@@ -95,6 +115,7 @@ export const emptyEnvironment = (): StepEnvironment => ({
   window_layout: null,
   browser_mode: null,
   hide_others: false,
+  suggested_tools: [],
   allowed_app_ids: [],
 });
 

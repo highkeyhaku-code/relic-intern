@@ -57,3 +57,32 @@ describe("suggestEnvironments", () => {
     expect(Object.keys(envs).sort()).toEqual(["s1", "s2"]);
   });
 });
+
+describe("sanitizeGeneratedSteps（最初の分解で提案された作業環境）", async () => {
+  const { sanitizeGeneratedSteps } = await import("./env-suggest");
+  const gen = (env: NonNullable<import("@/types/domain").GeneratedStep["environment"]>) => ({
+    title: "t", description: "", work_type: "pc" as const, estimated_minutes: 10,
+    reference_urls: [{ title: "参考", url: "https://ref.example.com" }],
+    environment: env,
+  });
+
+  it("登録済みツール・参考URLだけ残し、新しいツールの提案は登録済みと同名を除く", () => {
+    const [s] = sanitizeGeneratedSteps(
+      [gen({
+        tool_ids: ["code", "ghost"],
+        urls: ["https://ref.example.com", "https://invented.example.com"],
+        layout: "split",
+        browser_mode: null,
+        suggested_tools: [
+          { name: "VS Code", kind: "app", url: null, reason: "登録済みと同じ" },
+          { name: "Claude", kind: "site", url: "https://claude.ai", reason: "下書きをAIに" },
+          { name: "怪しいサイト", kind: "site", url: "javascript:alert(1)", reason: "x" },
+        ],
+      })],
+      tools
+    );
+    expect(s.environment?.tool_ids).toEqual(["code"]);
+    expect(s.environment?.urls).toEqual(["https://ref.example.com"]);
+    expect(s.environment?.suggested_tools.map((t) => t.name)).toEqual(["Claude"]);
+  });
+});

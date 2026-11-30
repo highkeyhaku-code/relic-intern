@@ -9,6 +9,7 @@ import { StepSkeleton } from "@/components/plan/StepCard";
 import { LocalImportBanner } from "@/components/layout/LocalImportBanner";
 import { ToolSetupBanner } from "@/components/tools/ToolSetupBanner";
 import { AIError, ai } from "@/lib/ai";
+import { sanitizeGeneratedSteps } from "@/lib/env-suggest";
 import { isCloud, repository } from "@/lib/repository";
 import { notifyProjectChanged, useProjectSync, useRefreshOnFocus } from "@/lib/sync";
 import { STATUS_LABEL } from "@/lib/format";
@@ -51,8 +52,10 @@ export default function HomePage() {
     setGenerating(true);
     setMsgIndex(0);
     try {
-      const result = await ai.generateBreakdown({ goal: text, revision: 1 });
-      const project = await repository.createDraftProject(text, result.title, result.steps);
+      // 登録済みツールも渡し、工程ごとの作業環境（＋新しいツールの提案）も一緒に作る
+      const tools = await repository.listTools().catch(() => []);
+      const result = await ai.generateBreakdown({ goal: text, revision: 1, tools: tools.map(({ id, name, kind, url }) => ({ id, name, kind, url })) });
+      const project = await repository.createDraftProject(text, result.title, sanitizeGeneratedSteps(result.steps, tools));
       notifyProjectChanged(project.id);
       navigate(`/projects/${project.id}/plan`);
     } catch (e) {

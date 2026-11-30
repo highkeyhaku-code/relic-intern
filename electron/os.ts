@@ -38,12 +38,12 @@ export interface OpenItem {
 export interface ApplyRequest {
   /** 開く登録ツール */
   open: OpenItem[];
-  /** ブラウザで開くページ */
-  urls: { label: string; url: string }[];
+  /** ブラウザで開くページ。window_id があれば開き直さず、そのウィンドウを使う */
+  urls: { label: string; url: string; window_id?: string | null }[];
   /** windows：1ページ＝1ウィンドウで並べる / tabs：1つのウィンドウにタブでまとめる */
   browser_mode: "windows" | "tabs";
   /** 並べる対象（この順に配置）。browser はブラウザのウィンドウ（今開いたもの、なければ既存の最前面） */
-  arrange: { label: string; process_name?: string | null; browser?: boolean }[];
+  arrange: { label: string; process_name?: string | null; browser?: boolean; window_id?: string | null }[];
   layout: "none" | "split" | "focus";
   /** 前の工程だけで使ったもの（プロセス単位で最小化） */
   minimize: { label: string; process_name?: string | null; browser?: boolean }[];
@@ -218,6 +218,8 @@ interface WindowAdapter {
   move(win: WinInfo, rect: Rect): Promise<boolean>;
   /** 最小化（閉じない） */
   minimize(win: WinInfo): Promise<boolean>;
+  /** 最小化を元に戻して表示する */
+  restore(win: WinInfo): Promise<boolean>;
 }
 
 const sameProc = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -286,6 +288,7 @@ public static class BdWin {
     return true;
   }
   public static bool Minimize(IntPtr h) { return ShowWindow(h, 7); }
+  public static bool Restore(IntPtr h) { return ShowWindow(h, 9); }
 }
 "@
 function Send($obj) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 6)); [Console]::Out.Flush() }
@@ -310,6 +313,9 @@ while ($true) {
       Send @{ rid = $req.rid; ok = $ok }
     } elseif ($req.op -eq 'minimize') {
       [void][BdWin]::Minimize([IntPtr][long]$req.id)
+      Send @{ rid = $req.rid; ok = $true }
+    } elseif ($req.op -eq 'restore') {
+      [void][BdWin]::Restore([IntPtr][long]$req.id)
       Send @{ rid = $req.rid; ok = $true }
     } else {
       Send @{ rid = $req.rid; ok = $false; error = 'unknown-op' }
@@ -408,6 +414,9 @@ const windowsAdapter: WindowAdapter = {
   async minimize(win) {
     return !!(await winHelper.call("minimize", { id: win.id })).ok;
   },
+  async restore(win) {
+    return !!(await winHelper.call("restore", { id: win.id })).ok;
+  },
 };
 
 /* ---------- macOS：System Events（アクセシビリティの許可が必要） ---------- */
@@ -456,6 +465,11 @@ end tell`,
     const r = await run("osascript", ["-e", `tell application "System Events" to tell process ${q(proc)} to set value of attribute "AXMinimized" of window ${idx} to true`]);
     return r.code === 0;
   },
+  async restore(win) {
+    const [proc, idx] = win.id.split("\t");
+    const r = await run("osascript", ["-e", `tell application "System Events" to tell process ${q(proc)} to set value of attribute "AXMinimized" of window ${idx} to false`]);
+    return r.code === 0;
+  },
 };
 
 /* ---------- Linux：wmctrl ---------- */
@@ -490,6 +504,9 @@ const linuxAdapter: WindowAdapter = {
     if (r.code === 0) return true;
     return (await run("wmctrl", ["-i", "-r", win.id, "-b", "add,hidden"])).code === 0;
   },
+  async restore(win) {
+    return (await run("wmctrl", ["-i", "-a", win.id])).code === 0;
+  },
 };
 
 /* ---------- ドライラン：OS を触らず、仮想のウィンドウで動きを記録（テスト用） ---------- */
@@ -521,6 +538,12 @@ class FakeWindowManager implements WindowAdapter {
     dryRunLog.push({ action: "minimize", detail: { id: win.id, process: win.process } });
     const w = this.windows.find((x) => x.id === win.id);
     if (w) w.minimized = true;
+    return true;
+  }
+  async restore(win: WinInfo) {
+    dryRunLog.push({ action: "restore", detail: { id: win.id, process: win.process } });
+    const w = this.windows.find((x) => x.id === win.id);
+    if (w) w.minimized = false;
     return true;
   }
 }
@@ -700,6 +723,53 @@ async function waitWindow(wm: WindowAdapter, processName: string, before: Set<st
   }
 }
 
+/* ============================== ウィンドウの状態（開き直さないために） ============================== */
+
+/** Breakdown が開いたページ → そのウィンドウ（同じページを開き直さないため。アプリを終了するまで覚えておく） */
+const openedByUs = new Map<string, string>();
+
+export interface InspectRequest {
+  apps: { key: string; process_name: string | null }[];
+  /** site：登録サイト（名前でウィンドウのタイトルと照合できる） */
+  urls: { key: string; url: string; label: string; site: boolean }[];
+}
+
+export interface InspectResult {
+  browser: string;
+  /** すでに開いているウィンドウ（あれば開き直さずに使う） */
+  apps: { key: string; window_id: string | null }[];
+  urls: { key: string; window_id: string | null; reason: "opened-by-breakdown" | "title" | null }[];
+  /** 今画面に出ているウィンドウ（計画にないものを最小化する候補） */
+  windows: WinInfo[];
+  error?: string;
+}
+
+/** 事前確認の前に、今の状態を調べる（何も動かさない） */
+export async function inspectEnvironment(req: InspectRequest): Promise<InspectResult> {
+  const browser = (await defaultBrowser()).process;
+  let wins: WinInfo[] = [];
+  try {
+    wins = await adapter().list();
+  } catch (e) {
+    return { browser, apps: req.apps.map((a) => ({ key: a.key, window_id: null })), urls: req.urls.map((u) => ({ key: u.key, window_id: null, reason: null })), windows: [], error: explain(e) };
+  }
+  const byId = new Map(wins.map((w) => [w.id, w]));
+  const browserWins = wins.filter((w) => sameProc(w.process, browser));
+  return {
+    browser,
+    apps: req.apps.map((a) => ({ key: a.key, window_id: wins.find((w) => sameProc(w.process, a.process_name))?.id ?? null })),
+    urls: req.urls.map((u) => {
+      const ours = openedByUs.get(u.url);
+      if (ours && byId.has(ours)) return { key: u.key, window_id: ours, reason: "opened-by-breakdown" as const };
+      // 登録サイトは名前がウィンドウのタイトル（表示中のタブ）に含まれていれば、開いているとみなす
+      const name = u.label.trim().toLowerCase();
+      const hit = u.site && name.length >= 3 ? browserWins.find((w) => w.title.toLowerCase().includes(name)) : undefined;
+      return { key: u.key, window_id: hit?.id ?? null, reason: hit ? ("title" as const) : null };
+    }),
+    windows: wins.filter((w) => !w.minimized).slice(0, 40),
+  };
+}
+
 /* ============================== 承認後の実行 ============================== */
 
 export async function applyEnvironment(req: ApplyRequest): Promise<ActionResult[]> {
@@ -712,36 +782,59 @@ export async function applyEnvironment(req: ApplyRequest): Promise<ActionResult[
     return [{ action: "arrange", label: "ウィンドウ操作", ok: false, message: explain(e) }];
   }
   const browser = await defaultBrowser();
-  const procOf = (x: { process_name?: string | null; browser?: boolean }) => (x.browser ? browser.process : x.process_name ?? null);
-  const keep = req.arrange.map(procOf).filter((p): p is string => !!p);
-  const isKept = (p: string) => keep.some((k) => sameProc(k, p));
+  const byId = new Map(before.map((w) => [w.id, w]));
+  // これから使うウィンドウ：開き直さずに使うもの（window_id 指定）と、計画のアプリ（ブラウザ以外）のウィンドウ
+  const reuseIds = new Set([...req.urls, ...req.arrange].map((x) => x.window_id).filter((id): id is string => !!id && byId.has(id)));
+  const planApps = req.arrange.filter((a) => !a.browser && a.process_name).map((a) => a.process_name!);
+  const isProtected = (w: WinInfo) => reuseIds.has(w.id) || planApps.some((p) => sameProc(p, w.process));
 
   // 1) 最小化（閉じない）：前の工程だけで使ったもの＋承認された計画外のウィンドウ。これから使うものは除く
-  const minimizeProcs = req.minimize.map((m) => ({ label: m.browser ? "ブラウザ" : m.label, process: procOf(m) })).filter((m) => m.process && !isKept(m.process));
-  for (const m of minimizeProcs) {
-    const wins = before.filter((w) => sameProc(w.process, m.process) && !w.minimized);
+  for (const m of req.minimize) {
+    const proc = m.browser ? browser.process : m.process_name;
+    if (!proc) continue;
+    const wins = before.filter((w) => sameProc(w.process, proc) && !w.minimized && !isProtected(w));
     let ok = true;
     for (const w of wins) ok = (await wm.minimize(w)) && ok;
-    results.push({ action: "minimize", label: m.label, ok: wins.length === 0 || ok, message: wins.length === 0 ? "開いていませんでした" : undefined });
+    if (wins.length) results.push({ action: "minimize", label: m.browser ? "ブラウザ" : m.label, ok });
   }
   const approved = new Set(req.minimize_window_ids);
-  for (const w of before.filter((x) => approved.has(x.id) && !x.minimized && !isKept(x.process))) {
+  for (const w of before.filter((x) => approved.has(x.id) && !x.minimized && !isProtected(x))) {
     results.push({ action: "minimize", label: `${w.process}：${w.title}`.slice(0, 60), ok: await wm.minimize(w) });
   }
 
-  // 2) 登録ツールを開く
-  for (const item of req.open) results.push(await openItem(item));
+  // 2) 登録ツールを開く。同じアプリのウィンドウがすでにあれば起動し直さない
+  for (const item of req.open) {
+    const existing = item.kind === "app" ? before.find((w) => sameProc(w.process, item.process_name)) : undefined;
+    if (existing) {
+      if (existing.minimized) await wm.restore(existing);
+      results.push({ action: "open", label: item.label, ok: true, message: "すでに開いているウィンドウを使います" });
+      continue;
+    }
+    results.push(await openItem(item));
+  }
 
-  // 3) ページを開く（新しいウィンドウで）
-  const beforeIds = new Set(before.map((w) => w.id));
-  let browserWins: WinInfo[] = [];
-  if (req.urls.length) {
-    browserWins = await openUrls(req.urls.map((u) => u.url), req.browser_mode, browser, wm);
-    const label = req.browser_mode === "tabs" ? `ブラウザ（タブ${req.urls.length}つ）` : `ブラウザ（${req.urls.length}ウィンドウ）`;
-    results.push({ action: "open", label, ok: true, message: browserWins.length === 0 ? "新しいウィンドウを確認できませんでした（既存のウィンドウにタブとして開いた可能性があります）" : undefined });
+  // 3) ページ：開いているものはそのウィンドウを使い、それ以外だけ新しく開く
+  const browserWins: WinInfo[] = [];
+  for (const u of req.urls) {
+    const w = u.window_id ? byId.get(u.window_id) : undefined;
+    if (!w) continue;
+    if (w.minimized) await wm.restore(w);
+    if (!browserWins.some((b) => b.id === w.id)) browserWins.push(w);
+  }
+  const toOpen = req.urls.filter((u) => !u.window_id || !byId.has(u.window_id));
+  if (req.urls.length > toOpen.length) results.push({ action: "open", label: `ブラウザ（開いているページ ${req.urls.length - toOpen.length}つ）`, ok: true, message: "開き直さずに使います" });
+  if (toOpen.length) {
+    const opened = await openUrls(toOpen.map((u) => u.url), req.browser_mode, browser, wm);
+    // 開いたウィンドウを覚えておく（次に同じページが必要になったとき開き直さない）
+    if (req.browser_mode === "tabs") opened[0] && toOpen.forEach((u) => openedByUs.set(u.url, opened[0].id));
+    else opened.forEach((w, i) => toOpen[i] && openedByUs.set(toOpen[i].url, w.id));
+    browserWins.push(...opened);
+    const label = req.browser_mode === "tabs" ? `ブラウザ（タブ${toOpen.length}つ）` : `ブラウザ（${toOpen.length}ウィンドウ）`;
+    results.push({ action: "open", label, ok: true, message: opened.length === 0 ? "新しいウィンドウを確認できませんでした（既存のウィンドウにタブとして開いた可能性があります）" : undefined });
   }
 
   // 4) 並べる：アプリ（順番どおり）→ ブラウザのウィンドウ
+  const beforeIds = new Set(before.map((w) => w.id));
   if (req.layout !== "none") {
     const used = new Set<string>();
     const targets: { label: string; win: WinInfo | undefined }[] = [];
@@ -753,8 +846,9 @@ export async function applyEnvironment(req: ApplyRequest): Promise<ActionResult[
         continue;
       }
       if (!a.process_name) continue;
-      const justOpened = req.open.some((o) => sameProc(o.process_name, a.process_name));
-      const win = await waitWindow(wm, a.process_name, beforeIds, used, justOpened);
+      const given = a.window_id ? byId.get(a.window_id) : undefined;
+      const justOpened = !given && req.open.some((o) => sameProc(o.process_name, a.process_name)) && !before.some((w) => sameProc(w.process, a.process_name));
+      const win = given ?? (await waitWindow(wm, a.process_name, beforeIds, used, justOpened));
       if (win) used.add(win.id);
       targets.push({ label: a.label, win });
     }
@@ -766,6 +860,12 @@ export async function applyEnvironment(req: ApplyRequest): Promise<ActionResult[
         continue;
       }
       results.push({ action: "arrange", label: t.label, ok: await wm.move(t.win, rects[i]) });
+    }
+  } else {
+    // 並べない場合も、使うウィンドウが最小化されていれば元に戻す
+    for (const a of req.arrange) {
+      const w = a.window_id ? byId.get(a.window_id) : undefined;
+      if (w?.minimized) await wm.restore(w);
     }
   }
   return results;

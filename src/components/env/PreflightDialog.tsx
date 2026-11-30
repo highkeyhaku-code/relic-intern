@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ToolIcon } from "@/components/tools/ToolIcon";
 import { desktop, type ActionResult, type OpenWindow } from "@/lib/desktop";
-import { BROWSER_MODE_LABEL, LAYOUT_LABEL, otherWindows, toApplyRequest, type EnvItem, type Preflight } from "@/lib/environment";
+import { BROWSER_MODE_LABEL, LAYOUT_LABEL, applyInspection, inspectRequest, otherWindows, toApplyRequest, type EnvItem, type Preflight } from "@/lib/environment";
 import { cn } from "@/lib/utils";
 
 /**
@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
  */
 export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { preflight: Preflight | null; stepTitle: string; onClose: () => void; onEdit?: () => void }) {
   const [running, setRunning] = useState(false);
+  /** 今の状態（すでに開いているウィンドウ）を反映した一覧 */
+  const [inspected, setInspected] = useState<Preflight | null>(null);
   const [results, setResults] = useState<ActionResult[] | null>(null);
   const [others, setOthers] = useState<OpenWindow[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -24,27 +26,49 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
     setResults(null);
     setOthers(null);
     setOthersError(null);
-    // 計画にないウィンドウを最小化する設定なら、今開いているウィンドウを一覧にする（承認前に見せる）
-    if (preflight.hideOthers && desktop) {
-      desktop.env.listWindows().then((list) => {
-        const candidates = otherWindows(preflight, list);
-        setOthers(candidates);
-        setChecked(new Set(candidates.map((w) => w.id)));
-        if (list.error) setOthersError(list.error);
-      });
+    setInspected(null);
+    if (!desktop) {
+      setInspected(preflight);
+      return;
     }
+    // すでに開いているウィンドウ・タブを調べて、開き直さないものを「すでに開いているもの」に移す（何も動かさない）
+    desktop.env
+      .inspect(inspectRequest(preflight))
+      .then((r) => {
+        const next = applyInspection(preflight, r);
+        setInspected(next);
+        // 計画にないウィンドウを最小化する設定なら、候補を一覧にする（承認前に見せる）
+        if (next.hideOthers) {
+          const candidates = otherWindows(next, r);
+          setOthers(candidates);
+          setChecked(new Set(candidates.map((w) => w.id)));
+          if (r.error) setOthersError(r.error);
+        }
+      })
+      .catch(() => setInspected(preflight));
   }, [preflight]);
 
   if (!preflight) return null;
-  const p = preflight;
+  const p = inspected ?? preflight;
+  const checking = !inspected;
   const arranging = p.layout !== "none" && p.windowCount > 0;
   const pages = [...p.open, ...p.keep].filter((i) => i.browser).length;
+
+  /** 作業開始：メイン画面は最小化し、ウィジェットで作業する */
+  const startWork = async () => {
+    onClose();
+    await desktop?.minimizeMain();
+  };
 
   const approve = async () => {
     if (!desktop) return;
     setRunning(true);
     try {
-      setResults(await desktop.env.apply(toApplyRequest(p, [...checked])));
+      // 準備中はメイン画面が隠れるので、先にウィジェットを出しておく
+      await desktop.setWidgetVisible(true);
+      const res = await desktop.env.apply(toApplyRequest(p, [...checked]));
+      if (res.every((r) => r.ok)) await startWork();
+      else setResults(res); // うまくいかなかったものがあるときだけ、結果を見せる
     } catch (e) {
       setResults([{ action: "open", label: "実行", ok: false, message: e instanceof Error ? e.message : "実行に失敗しました" }]);
     } finally {
@@ -64,7 +88,7 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
     <Dialog open onOpenChange={(v) => !v && !running && onClose()}>
       <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{results ? "作業環境を準備しました" : "作業環境を準備しますか？"}</DialogTitle>
+          <DialogTitle>{results ? "うまく準備できなかったものがあります" : "作業環境を準備しますか？"}</DialogTitle>
           <DialogDescription className="line-clamp-2">「{stepTitle}」</DialogDescription>
         </DialogHeader>
 
@@ -85,8 +109,13 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
             </ul>
           ) : (
             <>
+              {checking && (
+                <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> 開いているウィンドウ・タブを確認しています…
+                </p>
+              )}
               <Section title="開くもの" items={p.open} empty="新しく開くものはありません" />
-              {p.keep.length > 0 && <Section title="そのまま使うもの（開き直しません）" items={p.keep} muted />}
+              {p.keep.length > 0 && <Section title="すでに開いているもの（開き直さずに使います）" items={p.keep} muted />}
               {p.minimize.length > 0 && <Section title="最小化するもの（閉じません）" items={p.minimize} icon={<Minimize2 className="h-4 w-4 text-muted-foreground" />} muted />}
 
               {(arranging || pages >= 2) && (
@@ -149,7 +178,7 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
               )}
               <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-muted-foreground">
                 <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-                承認したものだけを実行します。アプリを閉じることはありません。
+                承認したものだけを実行します。アプリを閉じることはありません。準備ができたらこの画面は最小化し、ウィジェットで作業します。
               </p>
             </>
           )}
@@ -157,8 +186,8 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
 
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
           {results ? (
-            <Button onClick={onClose} className="sm:ml-auto">
-              <Check /> 作業を始める
+            <Button onClick={startWork} className="sm:ml-auto">
+              <Check /> ウィジェットで作業を始める
             </Button>
           ) : (
             <>
@@ -173,7 +202,7 @@ export function PreflightDialog({ preflight, stepTitle, onClose, onEdit }: { pre
                 <Button variant="ghost" onClick={onClose} disabled={running}>
                   <SkipForward /> 開かずに進む
                 </Button>
-                <Button onClick={approve} disabled={running}>
+                <Button onClick={approve} disabled={running || checking}>
                   {running ? <Loader2 className="animate-spin" /> : <Play className="fill-current" />} 承認して準備する
                 </Button>
               </div>

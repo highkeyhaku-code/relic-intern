@@ -5,7 +5,7 @@
  * - このPCで場所が未設定のツールは開けないものとして一覧に出す
  */
 import { emptyEnvironment, type BrowserMode, type StepEnvironment, type Tool, type ToolBinding, type ToolKind, type WindowLayout } from "@/types/domain";
-import type { ApplyRequest, OpenWindow } from "@/lib/desktop";
+import type { ApplyRequest, InspectResult, OpenWindow } from "@/lib/desktop";
 
 export interface EnvItem {
   key: string;
@@ -18,6 +18,8 @@ export interface EnvItem {
   available: boolean;
   /** URL・サイトはブラウザで開く */
   browser: boolean;
+  /** すでに開いているウィンドウ（開き直さずに使う） */
+  window_id?: string | null;
 }
 
 export interface Preflight {
@@ -128,17 +130,55 @@ export function buildPreflight(
 }
 
 /**
+ * 今の状態を反映する（事前確認の直前に呼ぶ）
+ * - すでに開いているもの → 「そのまま使う」（開き直さない）
+ * - 前の工程にあったが閉じられたもの → 「開く」に戻す
+ */
+export function applyInspection(p: Preflight, r: InspectResult): Preflight {
+  const found = new Map<string, string>();
+  for (const a of r.apps) if (a.window_id) found.set(a.key, a.window_id);
+  for (const u of r.urls) if (u.window_id) found.set(u.key, u.window_id);
+  const all = [...p.keep, ...p.open];
+  const keep = all.filter((i) => found.has(i.key)).map((i) => ({ ...i, window_id: found.get(i.key)! }));
+  const open = all.filter((i) => !found.has(i.key));
+  const arrange = p.arrange.map((i) => (found.has(i.key) ? { ...i, window_id: found.get(i.key)! } : i));
+  const pagesToOpen = open.filter((i) => i.browser).length;
+  const reusedPages = new Set(keep.filter((i) => i.browser).map((i) => i.window_id)).size;
+  const usesBrowser = all.some((i) => i.browser);
+  const browserWindows = !usesBrowser ? 0 : p.browserMode === "windows" ? Math.max(1, pagesToOpen + reusedPages) : Math.max(1, (pagesToOpen ? 1 : 0) + reusedPages);
+  return { ...p, keep, open, arrange, windowCount: p.arrange.filter((i) => !i.browser).length + browserWindows };
+}
+
+/** 事前確認で調べるもの（アプリはプロセス名、ページは URL） */
+export function inspectRequest(p: Preflight) {
+  const items = [...p.keep, ...p.open];
+  return {
+    apps: items.filter((i) => !i.browser && i.kind === "app" && i.process_name).map((i) => ({ key: i.key, process_name: i.process_name ?? null })),
+    urls: items.filter((i) => i.browser && i.url).map((i) => ({ key: i.key, url: i.url!, label: i.label, site: i.kind === "site" })),
+  };
+}
+
+/**
  * 計画にないウィンドウ（最小化の候補）
- * これから使うアプリ・（ページを開くなら）ブラウザ・前の工程の最小化対象と重なるものは除く
+ * 除くもの：これから使うウィンドウ（開き直さずに使うもの）・計画のアプリ（ブラウザ以外）・前の工程の最小化対象
+ * ブラウザは「使うウィンドウ」だけを守り、関係ないブラウザのウィンドウは候補に入れる
  */
 export function otherWindows(p: Preflight, list: { browser: string; windows: OpenWindow[] }): OpenWindow[] {
-  const used = new Set(
+  const reuse = new Set([...p.keep, ...p.open].map((i) => i.window_id).filter(Boolean));
+  const apps = new Set(
     [...p.arrange, ...p.keep, ...p.open, ...p.minimize]
-      .map((i) => (i.browser ? list.browser : i.process_name))
+      .filter((i) => !i.browser)
+      .map((i) => i.process_name)
       .filter((x): x is string => !!x)
       .map((x) => x.toLowerCase())
   );
-  return list.windows.filter((w) => !used.has(w.process.toLowerCase()));
+  const browserMinimized = p.minimize.some((i) => i.browser);
+  return list.windows.filter((w) => {
+    const proc = w.process.toLowerCase();
+    if (reuse.has(w.id) || apps.has(proc)) return false;
+    if (browserMinimized && proc === list.browser.toLowerCase()) return false;
+    return true;
+  });
 }
 
 export function isPreflightEmpty(p: Preflight) {
@@ -148,9 +188,11 @@ export function isPreflightEmpty(p: Preflight) {
 export function toApplyRequest(p: Preflight, minimizeWindowIds: string[] = []): ApplyRequest {
   return {
     open: p.open.filter((i) => !i.browser && i.path).map((i) => ({ kind: i.kind as "app" | "file" | "folder", label: i.label, path: i.path!, process_name: i.process_name })),
-    urls: p.open.filter((i) => i.browser && i.url).map((i) => ({ label: i.label, url: i.url! })),
+    // 開くページ＋開いているページ（window_id つき：開き直さずに使う）
+    // 状態を確認できなかった「そのまま使う」ページ（window_id なし）は、これまでどおり開き直さない
+    urls: [...p.keep.filter((i) => i.window_id), ...p.open].filter((i) => i.browser && i.url).map((i) => ({ label: i.label, url: i.url!, window_id: i.window_id ?? null })),
     browser_mode: p.browserMode,
-    arrange: p.arrange.map((i) => ({ label: i.label, process_name: i.process_name, browser: i.browser })),
+    arrange: p.arrange.map((i) => ({ label: i.label, process_name: i.process_name, browser: i.browser, window_id: i.window_id ?? null })),
     layout: p.layout,
     minimize: p.minimize.map((i) => ({ label: i.label, process_name: i.process_name, browser: i.browser })),
     minimize_window_ids: minimizeWindowIds,

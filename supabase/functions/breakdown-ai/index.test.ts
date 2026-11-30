@@ -55,6 +55,17 @@ function fakeOutput(system: string) {
           { title: "危険なURL", url: "javascript:alert(1)" },
           { title: "http", url: "http://x.com" },
         ],
+        environment: {
+          tools: ["T1", "T9"],
+          urls: ["https://www.google.com/search?q=portfolio", "https://invented.example.com"],
+          layout: "split",
+          browser_mode: "windows",
+          suggested_tools: [
+            { name: "Claude", kind: "site", url: "https://claude.ai", reason: "下調べの要約を AI に任せると速い" },
+            { name: "VS Code", kind: "app", url: null, reason: "登録済みと同じなので除外される" },
+            { name: "怪しい", kind: "site", url: "javascript:alert(1)", reason: "除外される" },
+          ],
+        },
       },
       { title: "公開する", description: "デプロイ", work_type: "pc", estimated_minutes: 30.4, reference_urls: [] },
     ],
@@ -139,6 +150,21 @@ describe("action: breakdown（工程分解）", () => {
     expect(req.body.messages[0].content).toContain("1. A");
   });
 
+  it("登録済みツールを渡し、工程ごとの作業環境と新しいツールの提案を返す（登録外・作られたURL・登録済みと同名の提案は除外）", async () => {
+    const r = await call({ action: "breakdown", goal: "g", tools: [{ id: "tool-code", name: "VS Code", kind: "app", url: null }] });
+    const content = seen.at(-1)!.body.messages[0].content as string;
+    expect(content).toContain("T1 [app] VS Code");
+    expect(content).not.toContain("tool-code");
+    expect(seen.at(-1)!.body.system).toContain("汎用AI");
+    expect(r.body.steps[1].environment).toEqual({
+      tool_ids: ["tool-code"],
+      urls: ["https://www.google.com/search?q=portfolio"],
+      layout: "split",
+      browser_mode: "windows",
+      suggested_tools: [{ name: "Claude", kind: "site", url: "https://claude.ai", reason: "下調べの要約を AI に任せると速い" }],
+    });
+  });
+
   it("https 以外の参考URLを除外し、分数を整数にする", async () => {
     const r = await call({ action: "breakdown", goal: "g" });
     expect(r.body.steps[1].reference_urls.map((u: any) => u.url)).toEqual(["https://www.google.com/search?q=portfolio"]);
@@ -208,7 +234,7 @@ describe("action: environment（作業環境の提案・フェーズ4）", () =>
   it("登録外のツール（T9）・AIが作ったURL・存在しない工程（S7）を除外する", async () => {
     const r = await call(body);
     expect(r.body.environments).toHaveLength(2);
-    expect(r.body.environments[0]).toEqual({ step_id: "id-1", tool_ids: ["tool-code"], urls: ["https://developer.mozilla.org/ja/"], layout: "split" });
+    expect(r.body.environments[0]).toMatchObject({ step_id: "id-1", tool_ids: ["tool-code"], urls: ["https://developer.mozilla.org/ja/"], layout: "split" });
   });
 
   it("ツールが1つも登録されていなければ 400", async () => {

@@ -12,7 +12,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, screen, 
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { applyEnvironment, diagnose, dryRunLog, listWindows, loadBindings, pickPath, scanInstalledApps, setBinding, shutdownOs, type ApplyRequest } from "./os";
+import { applyEnvironment, diagnose, dryRunLog, inspectEnvironment, listWindows, loadBindings, pickPath, scanInstalledApps, setBinding, shutdownOs, type ApplyRequest, type InspectRequest } from "./os";
 
 const DEV_URL = process.env.ELECTRON_START_URL; // 開発時：Vite の URL（例 http://localhost:5173）
 const SCHEME = "app";
@@ -197,6 +197,11 @@ function createTray() {
 function registerIpc() {
   ipcMain.handle("main:show", (_e, route?: string) => showMain(typeof route === "string" ? route : undefined));
   ipcMain.handle("main:hide", () => mainWindow?.hide());
+  // 作業環境を準備したら、メイン画面は最小化してウィジェットで作業する
+  ipcMain.handle("main:minimize", () => {
+    if (process.env.BREAKDOWN_OS_DRYRUN === "1") dryRunLog.push({ action: "main-minimize", detail: null });
+    mainWindow?.minimize();
+  });
   ipcMain.handle("widget:set-visible", (_e, visible: boolean) => setWidgetVisible(!!visible));
   ipcMain.handle("widget:is-visible", () => !!widgetWindow?.isVisible());
   ipcMain.handle("app:quit", () => app.quit());
@@ -211,6 +216,9 @@ function registerIpc() {
   ipcMain.handle("env:apply", (_e, req: ApplyRequest) => applyEnvironment(sanitize(req)));
   ipcMain.handle("env:diagnose", (_e, items: Parameters<typeof diagnose>[0]) => diagnose(Array.isArray(items) ? items.slice(0, 30) : []));
   ipcMain.handle("env:list-windows", () => listWindows());
+  ipcMain.handle("env:inspect", (_e, req: InspectRequest) =>
+    inspectEnvironment({ apps: Array.isArray(req?.apps) ? req.apps.slice(0, 12) : [], urls: Array.isArray(req?.urls) ? req.urls.slice(0, 12) : [] })
+  );
   ipcMain.handle("env:dry-run-log", () => (process.env.BREAKDOWN_OS_DRYRUN === "1" ? dryRunLog : null));
 }
 
@@ -223,7 +231,9 @@ function sanitize(req: ApplyRequest): ApplyRequest {
   const list = <T,>(v: T[] | undefined, max: number) => (Array.isArray(v) ? v.slice(0, max) : []);
   return {
     open: list(req?.open, 12).filter((o) => typeof o?.path === "string" && registered.has(o.path) && ["app", "file", "folder"].includes(o.kind)),
-    urls: list(req?.urls, 8).filter((u) => typeof u?.url === "string" && /^https?:\/\//i.test(u.url)),
+    urls: list(req?.urls, 8)
+      .filter((u) => typeof u?.url === "string" && /^https?:\/\//i.test(u.url))
+      .map((u) => ({ label: String(u.label ?? ""), url: u.url, window_id: u.window_id ? String(u.window_id) : null })),
     browser_mode: req?.browser_mode === "tabs" ? "tabs" : "windows",
     arrange: list(req?.arrange, 12),
     layout: req?.layout === "split" || req?.layout === "focus" ? req.layout : "none",

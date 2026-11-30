@@ -3,7 +3,7 @@
  * 前の工程 → 次の工程で「開く／そのまま使う／最小化する」を正しく決められるか
  */
 import { describe, expect, it } from "vitest";
-import { browserModeOf, buildPreflight, isPreflightEmpty, otherWindows, resolveItems, toApplyRequest } from "./environment";
+import { applyInspection, browserModeOf, buildPreflight, inspectRequest, isPreflightEmpty, otherWindows, resolveItems, toApplyRequest } from "./environment";
 import { emptyEnvironment, type StepEnvironment, type Tool, type WindowLayout } from "@/types/domain";
 
 const tool = (id: string, kind: Tool["kind"], name: string, url: string | null = null): Tool => ({ id, user_id: null, kind, name, url, created_at: "" });
@@ -118,9 +118,15 @@ describe("計画にないウィンドウの最小化", () => {
     ],
   };
 
-  it("これから使うアプリ・ブラウザは候補から外し、それ以外を候補にする", () => {
+  it("計画のアプリは候補から外し、前から開いていた関係ないブラウザのウィンドウ（YouTube）は候補にする", () => {
     const p = buildPreflight(null, env(["code"], ["https://mdn.dev"], "split", { hide_others: true }), tools, bindings);
-    expect(otherWindows(p, list).map((w) => w.process)).toEqual(["Slack", "explorer"]);
+    expect(otherWindows(p, list).map((w) => w.process)).toEqual(["chrome", "Slack", "explorer"]);
+  });
+
+  it("開き直さずに使うブラウザのウィンドウは候補から外す", () => {
+    const base = buildPreflight(null, env(["figma"], [], "focus", { hide_others: true }), tools, bindings);
+    const p = applyInspection(base, { browser: "chrome", apps: [], urls: [{ key: "url:https://www.figma.com", window_id: "2", reason: "title" }], windows: list.windows });
+    expect(otherWindows(p, list).map((w) => w.id)).toEqual(["1", "3", "4"]);
   });
 
   it("ページを開かない工程なら、ブラウザも候補になる", () => {
@@ -142,5 +148,47 @@ describe("toApplyRequest：デスクトップ版への実行依頼", () => {
     expect(req.browser_mode).toBe("windows");
     expect(req.layout).toBe("split");
     expect(req.minimize_window_ids).toEqual(["slack-window"]);
+  });
+});
+
+describe("すでに開いているウィンドウ・タブ（開き直さない）", () => {
+  const inspect = (apps: Record<string, string | null>, urls: Record<string, string | null>) => ({
+    browser: "chrome",
+    apps: Object.entries(apps).map(([key, window_id]) => ({ key, window_id })),
+    urls: Object.entries(urls).map(([key, window_id]) => ({ key, window_id, reason: window_id ? ("opened-by-breakdown" as const) : null })),
+    windows: [],
+  });
+
+  it("開いているアプリ・ページは「すでに開いているもの」に移し、ウィンドウを指定して使う", () => {
+    const base = buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"]), tools, bindings);
+    const p = applyInspection(base, inspect({ "tool:code": "w-code" }, { "url:https://www.figma.com": "w-figma", "url:https://mdn.dev": null }));
+    expect(p.keep.map((i) => [i.label, i.window_id])).toEqual([
+      ["VS Code", "w-code"],
+      ["Figma", "w-figma"],
+    ]);
+    expect(p.open.map((i) => i.label)).toEqual(["mdn.dev"]);
+    const req = toApplyRequest(p);
+    expect(req.open).toEqual([]); // VS Code は起動し直さない
+    expect(req.urls).toEqual([
+      { label: "Figma", url: "https://www.figma.com", window_id: "w-figma" },
+      { label: "mdn.dev", url: "https://mdn.dev", window_id: null },
+    ]);
+    expect(req.arrange.find((a) => a.label === "VS Code")?.window_id).toBe("w-code");
+  });
+
+  it("前の工程にあったが閉じられたものは「開く」に戻す", () => {
+    const base = buildPreflight(env(["code"]), env(["code"]), tools, bindings);
+    expect(base.keep.map((i) => i.label)).toEqual(["VS Code"]);
+    const p = applyInspection(base, inspect({ "tool:code": null }, {}));
+    expect(p.open.map((i) => i.label)).toEqual(["VS Code"]);
+  });
+
+  it("調べる対象：アプリはプロセス名、ページは URL（登録サイトは名前でも照合）", () => {
+    const req = inspectRequest(buildPreflight(null, env(["code", "figma"], ["https://mdn.dev"]), tools, bindings));
+    expect(req.apps).toEqual([{ key: "tool:code", process_name: "Code" }]);
+    expect(req.urls.map((u) => [u.label, u.site])).toEqual([
+      ["Figma", true],
+      ["mdn.dev", false],
+    ]);
   });
 });

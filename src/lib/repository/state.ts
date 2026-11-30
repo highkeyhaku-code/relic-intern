@@ -16,6 +16,21 @@ const now = () => new Date().toISOString();
 const clone = (s: ProjectState): ProjectState => ({ project: { ...s.project }, steps: s.steps.map((x) => ({ ...x })) });
 const sorted = (steps: Step[]) => [...steps].sort((a, b) => a.order_index - b.order_index);
 
+/** AI が最初の分解と同時に提案した作業環境 → 工程の環境 */
+function envFromGenerated(g: GeneratedStep) {
+  const e = g.environment;
+  if (!e) return emptyEnvironment();
+  const count = e.tool_ids.length + e.urls.length;
+  return {
+    ...emptyEnvironment(),
+    app_ids: e.tool_ids,
+    open_urls: e.urls,
+    window_layout: count === 0 ? null : e.layout === "split" && count === 1 ? ("focus" as const) : e.layout,
+    browser_mode: e.browser_mode,
+    suggested_tools: e.suggested_tools,
+  };
+}
+
 export function toSteps(projectId: string, generated: GeneratedStep[]): Step[] {
   return generated.map((g, i) => ({
     id: uid(),
@@ -28,7 +43,7 @@ export function toSteps(projectId: string, generated: GeneratedStep[]): Step[] {
     estimated_minutes: g.estimated_minutes,
     is_draft: true,
     status: "pending",
-    environment: emptyEnvironment(),
+    environment: envFromGenerated(g),
     resume_note: null,
     started_at: null,
     completed_at: null,

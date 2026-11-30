@@ -65,7 +65,13 @@ export function applyOperations(steps: Step[], ops: PlanOperation[], opts: { pro
         list = insertAfter(list, newStep(opts.projectId, opts.idFor?.(op) ?? op.temp_id, op.step, opts.isDraft), resolveAfter(op.after_step_id, ops, opts));
         break;
       case "update":
-        list = list.map((s) => (s.id === op.step_id ? { ...s, ...op.patch, reference_urls: op.patch.reference_urls ?? s.reference_urls } : s));
+        list = list.map((s) => {
+          if (s.id !== op.step_id) return s;
+          // 作業環境は "environment" 操作で変える（update では触らない）
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars
+          const { environment: _ignored, ...patch } = op.patch;
+          return { ...s, ...patch, reference_urls: patch.reference_urls ?? s.reference_urls };
+        });
         break;
       case "remove":
         list = list.filter((s) => s.id !== op.step_id);

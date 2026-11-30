@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("desktop", {
   platform: process.platform,
   showMain: (route?: string) => ipcRenderer.invoke("main:show", route),
   hideMain: () => ipcRenderer.invoke("main:hide"),
+  minimizeMain: () => ipcRenderer.invoke("main:minimize"),
   setWidgetVisible: (visible: boolean) => ipcRenderer.invoke("widget:set-visible", visible),
   isWidgetVisible: () => ipcRenderer.invoke("widget:is-visible") as Promise<boolean>,
   quit: () => ipcRenderer.invoke("app:quit"),
@@ -31,6 +32,7 @@ contextBridge.exposeInMainWorld("desktop", {
     apply: (req: unknown) => ipcRenderer.invoke("env:apply", req),
     diagnose: (items: unknown) => ipcRenderer.invoke("env:diagnose", items),
     listWindows: () => ipcRenderer.invoke("env:list-windows"),
+    inspect: (req: unknown) => ipcRenderer.invoke("env:inspect", req),
     dryRunLog: () => ipcRenderer.invoke("env:dry-run-log"),
   },
 });
